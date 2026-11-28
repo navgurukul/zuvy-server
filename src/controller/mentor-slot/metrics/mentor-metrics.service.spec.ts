@@ -1,8 +1,9 @@
-// A chainable stand-in for db.select(): every query records its WHERE
-// condition and joins, and resolves (when awaited) to the next canned result
-// in call order. A query that is never awaited, like the period subquery
-// passed to inArray, takes no result.
+// A chainable stand-in for db.select(): every query records its selected
+// fields, WHERE condition and joins, and resolves (when awaited) to the next
+// canned result in call order. A query that is never awaited, like the
+// period subquery passed to inArray, takes no result.
 type FakeQuery = {
+  fields?: Record<string, unknown>;
   condition?: unknown;
   joins: unknown[][];
   awaited: boolean;
@@ -12,8 +13,8 @@ const resultQueue: unknown[] = [];
 
 jest.mock('../../../db', () => ({
   db: {
-    select: () => {
-      const record: FakeQuery = { joins: [], awaited: false };
+    select: (fields?: Record<string, unknown>) => {
+      const record: FakeQuery = { fields, joins: [], awaited: false };
       queries.push(record);
       const q: any = {
         from: () => q,
@@ -35,11 +36,9 @@ jest.mock('../../../db', () => ({
   },
 }));
 
-import { and, eq, gt, inArray, lte, ne } from 'drizzle-orm';
-import {
-  zuvyMentorSlotAvailability,
-  zuvyMentorSlotBooking,
-} from '../../../../drizzle/schema';
+import { and, eq, SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { zuvyMentorSlotBooking } from '../../../../drizzle/schema';
 import { MentorMetricsService } from './mentor-metrics.service';
 
 // Only Date is faked, so awaiting still works.
@@ -63,11 +62,8 @@ beforeAll(() => {
 });
 afterAll(() => jest.useRealTimers());
 
-const endOfToday = () => {
-  const d = new Date(NOW);
-  d.setHours(23, 59, 59, 999);
-  return d;
-};
+const dialect = new PgDialect();
+const render = (s: unknown) => dialect.sqlToQuery(s as SQL);
 
 /** The awaited queries in order: counts, ratings, upcoming, utilization. */
 const awaited = () => queries.filter((q) => q.awaited);
@@ -77,72 +73,95 @@ const counts = (n = 0) => [{ total: n, completed: 0, cancelled: 0, missed: 0 }];
 const ratings = [{ avgRating: null, ratingCount: 0 }];
 const utilization = [{ totalSlots: 0, usedSlots: 0 }];
 
-describe('MentorMetricsService.getMentorMetrics — upcoming count', () => {
+describe('MentorMetricsService.getMentorMetrics — upcoming and ongoing', () => {
   beforeEach(() => {
     queries.length = 0;
     resultQueue.length = 0;
   });
 
-  it('counts scheduled and live sessions that are not over, scoped to the mentor and org (all time)', async () => {
+  it('upcoming = not started, ongoing = happening now; scoped to the mentor and org', async () => {
     const mentorUserId = 41027n;
     const organizationId = 9;
-    resultQueue.push(counts(2), ratings, [{ upcomingCount: 3 }], utilization);
+    resultQueue.push(
+      counts(2),
+      ratings,
+      [{ upcomingCount: 3, ongoingCount: 1 }],
+      utilization,
+    );
 
-    const result = await new MentorMetricsService().getMentorMetrics(
+    const result: any = await new MentorMetricsService().getMentorMetrics(
       mentorUserId,
       organizationId,
       'all',
     );
 
     expect(result.sessions.upcoming).toBe(3);
+    expect(result.sessions.ongoing).toBe(1);
     expect(awaited()).toHaveLength(4);
-    const upcoming = upcomingQuery();
-    expect(upcoming?.joins).toHaveLength(1);
-    expect(upcoming?.condition).toEqual(
+    const q = upcomingQuery();
+    expect(q?.joins).toHaveLength(1);
+    // Only the mentor/org scoping in WHERE (MDA-12): the tab rules are in the counts.
+    expect(q?.condition).toEqual(
       and(
         eq(zuvyMentorSlotBooking.mentorUserId, mentorUserId),
         eq(zuvyMentorSlotBooking.organizationId, organizationId),
-        ne(zuvyMentorSlotBooking.status, 'cancelled'),
-        inArray(zuvyMentorSlotBooking.sessionLifecycleState, [
-          'SCHEDULED',
-          'IN_PROGRESS',
-        ]),
-        // On the end, not the start: a live session started before now.
-        gt(zuvyMentorSlotAvailability.slotEndDateTime, NOW),
       ),
+    );
+    const up = render(q?.fields?.upcomingCount);
+    expect(up.sql).toContain('"zuvy_mentor_slot_booking"."status" <> $');
+    expect(up.sql).toContain(
+      '"zuvy_mentor_slot_availability"."slot_start_date_time" > $',
+    );
+    expect(up.sql).not.toContain('slot_end_date_time');
+    expect(up.params).toEqual(
+      expect.arrayContaining(['SCHEDULED', 'IN_PROGRESS']),
+    );
+    expect(up.params).not.toContain('RESCHEDULE_PENDING');
+    const on = render(q?.fields?.ongoingCount);
+    expect(on.sql).toContain(
+      '"zuvy_mentor_slot_availability"."slot_start_date_time" <= $',
+    );
+    expect(on.sql).toContain(
+      '"zuvy_mentor_slot_availability"."slot_end_date_time" > $',
     );
   });
 
-  it('keeps mentor/org scoping and bounds upcoming to today when a period (30d) is set (MDA-12)', async () => {
-    const mentorUserId = 41027n;
-    const organizationId = 9;
-    resultQueue.push(counts(2), ratings, [{ upcomingCount: 5 }], utilization);
+  it('with a period (30d), upcoming is also bounded to the end of today; ongoing is not', async () => {
+    resultQueue.push(
+      counts(2),
+      ratings,
+      [{ upcomingCount: 5, ongoingCount: 0 }],
+      utilization,
+    );
 
-    const result = await new MentorMetricsService().getMentorMetrics(
-      mentorUserId,
-      organizationId,
+    const result: any = await new MentorMetricsService().getMentorMetrics(
+      41027n,
+      9,
       '30d',
     );
 
     expect(result.sessions.upcoming).toBe(5);
-    expect(upcomingQuery()?.condition).toEqual(
-      and(
-        eq(zuvyMentorSlotBooking.mentorUserId, mentorUserId),
-        eq(zuvyMentorSlotBooking.organizationId, organizationId),
-        ne(zuvyMentorSlotBooking.status, 'cancelled'),
-        inArray(zuvyMentorSlotBooking.sessionLifecycleState, [
-          'SCHEDULED',
-          'IN_PROGRESS',
-        ]),
-        gt(zuvyMentorSlotAvailability.slotEndDateTime, NOW),
-        lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday()),
-      ),
+    expect(result.sessions.ongoing).toBe(0);
+    const q = upcomingQuery();
+    const up = render(q?.fields?.upcomingCount);
+    const endOfToday = new Date(NOW);
+    endOfToday.setHours(23, 59, 59, 999);
+    expect(up.sql).toContain(
+      '"zuvy_mentor_slot_availability"."slot_start_date_time" <= $',
     );
+    expect(up.params).toContainEqual(endOfToday.toISOString());
+    const on = render(q?.fields?.ongoingCount);
+    expect(on.params).not.toContainEqual(endOfToday.toISOString());
   });
 
   it('keeps the same scoping when no organizationId is given', async () => {
     const mentorUserId = 41027n;
-    resultQueue.push(counts(), ratings, [{ upcomingCount: 1 }], utilization);
+    resultQueue.push(
+      counts(),
+      ratings,
+      [{ upcomingCount: 1, ongoingCount: 0 }],
+      utilization,
+    );
 
     const result = await new MentorMetricsService().getMentorMetrics(
       mentorUserId,
@@ -152,21 +171,17 @@ describe('MentorMetricsService.getMentorMetrics — upcoming count', () => {
 
     expect(result.sessions.upcoming).toBe(1);
     expect(upcomingQuery()?.condition).toEqual(
-      and(
-        eq(zuvyMentorSlotBooking.mentorUserId, mentorUserId),
-        ne(zuvyMentorSlotBooking.status, 'cancelled'),
-        inArray(zuvyMentorSlotBooking.sessionLifecycleState, [
-          'SCHEDULED',
-          'IN_PROGRESS',
-        ]),
-        gt(zuvyMentorSlotAvailability.slotEndDateTime, NOW),
-        lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday()),
-      ),
+      and(eq(zuvyMentorSlotBooking.mentorUserId, mentorUserId)),
     );
   });
 
   it('returns the full response shape for a period with no sessions (no early return)', async () => {
-    resultQueue.push(counts(), ratings, [{ upcomingCount: 0 }], utilization);
+    resultQueue.push(
+      counts(),
+      ratings,
+      [{ upcomingCount: 0, ongoingCount: 0 }],
+      utilization,
+    );
 
     const result: any = await new MentorMetricsService().getMentorMetrics(
       41027n,
@@ -181,6 +196,7 @@ describe('MentorMetricsService.getMentorMetrics — upcoming count', () => {
       cancelled: 0,
       missed: 0,
       upcoming: 0,
+      ongoing: 0,
       completionRate: '0.00',
       cancellationRate: '0.00',
     });

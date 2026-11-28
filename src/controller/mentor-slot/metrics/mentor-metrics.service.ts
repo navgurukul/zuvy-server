@@ -4,10 +4,12 @@ import {
   zuvyMentorSlotBooking,
   zuvyMentorSlotAvailability,
 } from '../../../../drizzle/schema';
-import { and, eq, ne, sql, gt, gte, lte, inArray } from 'drizzle-orm';
-
-// The Sessions "Upcoming" tab's states (session.service getMentorSessions).
-const MENTOR_UPCOMING_STATES = ['SCHEDULED', 'IN_PROGRESS'];
+import { and, eq, ne, sql, gte, lte, inArray } from 'drizzle-orm';
+import {
+  MENTOR_ACTIVE_STATES,
+  ongoingCondition,
+  upcomingCondition,
+} from '../session/session-tabs';
 
 @Injectable()
 export class MentorMetricsService {
@@ -128,29 +130,22 @@ export class MentorMetricsService {
     // counts, and "upcoming" is in the future. Only the mentor/org scoping
     // applies (see MDA-12).
     //
-    // Upcoming is what the Sessions "Upcoming" tab lists: not cancelled,
-    // scheduled or live (IN_PROGRESS), and not over yet. A live session
-    // started before now, so it is matched on its end, not its start.
-    const upcomingConditions: any[] = [
-      ...this.mentorScopeConditions(mentorUserId, organizationId),
-      ne(zuvyMentorSlotBooking.status, 'cancelled'),
-      inArray(
-        zuvyMentorSlotBooking.sessionLifecycleState,
-        MENTOR_UPCOMING_STATES,
-      ),
-      gt(zuvyMentorSlotAvailability.slotEndDateTime, now),
-    ];
-    if (filter !== 'all') {
-      // Unchanged: with a 30d/3m period, only sessions starting by the end
-      // of today count.
-      upcomingConditions.push(
-        lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday),
-      );
-    }
+    // The same as the Sessions tabs: upcoming = not started yet, ongoing =
+    // started and not ended (happening now). With a 30d/3m period, upcoming
+    // still counts only sessions starting by the end of today (unchanged);
+    // ongoing is always "now".
+    const upcomingSql =
+      filter === 'all'
+        ? upcomingCondition(now, MENTOR_ACTIVE_STATES)
+        : and(
+            upcomingCondition(now, MENTOR_ACTIVE_STATES),
+            lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday),
+          );
 
     const [upcoming] = await db
       .select({
-        upcomingCount: sql<number>`COUNT(*)`,
+        upcomingCount: sql<number>`COUNT(*) FILTER (WHERE ${upcomingSql})`,
+        ongoingCount: sql<number>`COUNT(*) FILTER (WHERE ${ongoingCondition(now, MENTOR_ACTIVE_STATES)})`,
       })
       .from(zuvyMentorSlotBooking)
       .innerJoin(
@@ -160,9 +155,10 @@ export class MentorMetricsService {
           zuvyMentorSlotBooking.slotAvailabilityId,
         ),
       )
-      .where(and(...upcomingConditions));
+      .where(and(...this.mentorScopeConditions(mentorUserId, organizationId)));
 
     const upcomingCount = Number(upcoming?.upcomingCount || 0);
+    const ongoingCount = Number(upcoming?.ongoingCount || 0);
 
     /* ==========================================================
        SLOT UTILIZATION
@@ -222,6 +218,7 @@ export class MentorMetricsService {
         cancelled,
         missed,
         upcoming: upcomingCount,
+        ongoing: ongoingCount,
         completionRate: completionRate.toFixed(2),
         cancellationRate: cancellationRate.toFixed(2),
       },

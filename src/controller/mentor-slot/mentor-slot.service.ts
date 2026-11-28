@@ -56,6 +56,11 @@ import {
   MentorshipConfigService,
 } from './mentorship-rules/mentorship-config.service';
 import { CreditService } from './mentorship-rules/credit.service';
+import {
+  STUDENT_ACTIVE_STATES,
+  ongoingCondition,
+  upcomingCondition,
+} from './session/session-tabs';
 import { formatDayTime } from './session/session-card';
 import { MentorSkillsService } from './skills/mentor-skills.service';
 import { splitSkillList } from './skills/skill-key';
@@ -71,6 +76,8 @@ import {
   istWeekRange,
   computeCreditState,
   creditData,
+  mentorshipRules,
+  REASON_MIN_LENGTH,
   earliestBookableStart,
   formatIstDateTime,
   gapEndsAfter,
@@ -722,13 +729,7 @@ export class MentorSlotService {
             nextEligibleDate: null,
           },
       access,
-      rules: {
-        totalCredits: config.totalCredits,
-        gapDays: config.gapDays,
-        noticeHours: config.noticeHours,
-        joinOpenMinutes: config.joinOpenMinutes,
-        maxAcceptedReschedules: config.maxAcceptedReschedules,
-      },
+      rules: mentorshipRules(config),
       earliestBookableStart: earliestBookableStart(now, config),
       serverTime: now,
     };
@@ -1551,9 +1552,9 @@ export class MentorSlotService {
     await this.syncZoomLicenseState();
     const config = await this.mentorshipConfig.get();
 
-    if (!reason || reason.length < 10) {
+    if (!reason || reason.length < REASON_MIN_LENGTH) {
       throw new BadRequestException(
-        'Cancellation reason must be at least 10 characters.',
+        `Cancellation reason must be at least ${REASON_MIN_LENGTH} characters.`,
       );
     }
 
@@ -1799,9 +1800,9 @@ export class MentorSlotService {
     await this.syncZoomLicenseState();
     const config = await this.mentorshipConfig.get();
 
-    if (!reason || reason.length < 10) {
+    if (!reason || reason.length < REASON_MIN_LENGTH) {
       throw new BadRequestException(
-        'Reschedule reason must be at least 10 characters.',
+        `Reschedule reason must be at least ${REASON_MIN_LENGTH} characters.`,
       );
     }
 
@@ -3174,7 +3175,7 @@ export class MentorSlotService {
         : counted
           ? `Your credit comes back, so you'll have ${after.creditsLeft} of ${after.creditsAssigned} left${when ? `, ${when}` : '.'}`
           : `This session doesn't use a credit, so your credits stay at ${after.creditsLeft} of ${after.creditsAssigned}.`,
-      reasonMinLength: 10,
+      reasonMinLength: REASON_MIN_LENGTH,
       serverTime: now,
     };
   }
@@ -3496,9 +3497,19 @@ export class MentorSlotService {
         (p) => p.proposedSlotId === slot.id && p.rescheduleStatus === 'pending',
       );
       const bookableUntil = changesCloseAt(slotStart, config);
+      const slotEnd = new Date(slot.slotEndDateTime);
+      const whoBooked = booked.length
+        ? ` by ${booked.map((p) => p.studentName ?? 'a student').join(', ')}`
+        : '';
       let state: 'open' | 'tooSoonToBook' | 'booked' | 'held' | 'past';
       let message: string;
-      if (slotStart <= now) {
+      if (slotStart <= now && booked.length && now < slotEnd) {
+        // A booked session that is running now stays booked until it ends
+        // (it used to show as past from its start, and left the week's
+        // booked count).
+        state = 'booked';
+        message = `Booked${whoBooked}. This session is happening now.`;
+      } else if (slotStart <= now) {
         state = 'past';
         message = 'This slot has passed.';
       } else if (
@@ -3506,10 +3517,7 @@ export class MentorSlotService {
         (slot.currentBookedCount > 0 && !held.length)
       ) {
         state = 'booked';
-        const who = booked.length
-          ? ` by ${booked.map((p) => p.studentName ?? 'a student').join(', ')}`
-          : '';
-        message = `Booked${who}. Booked slots can't be removed. Cancel the booking first.`;
+        message = `Booked${whoBooked}. Booked slots can't be removed. Cancel the booking first.`;
       } else if (held.length) {
         state = 'held';
         message =
@@ -3533,7 +3541,7 @@ export class MentorSlotService {
         canRemove,
         removeBlockedReason: canRemove
           ? null
-          : state === 'past'
+          : state === 'past' || slotStart <= now
             ? 'SLOT_PAST'
             : 'SLOT_BOOKED',
         message,
@@ -3565,10 +3573,7 @@ export class MentorSlotService {
       metrics,
       // NEW: "5 slots this week · 2 open · 2 booked"
       summary,
-      rules: {
-        noticeHours: config.noticeHours,
-        minSlotLeadDays: config.minSlotLeadDays,
-      },
+      rules: mentorshipRules(config),
       earliestNewSlotStart: earliestSlotStart(now, config),
       serverTime: now,
       slots: processedSlots,
@@ -3852,40 +3857,34 @@ export class MentorSlotService {
        UPCOMING SESSIONS
     ========================================== */
 
-    const upcomingSlots = await db
+    // The same as the My Sessions tabs: upcoming = not started yet (a
+    // pending reschedule request included), ongoing = happening now. With a
+    // 30d/3m period, upcoming counts only sessions starting by the end of
+    // today (unchanged). One scoped query; it used to load every future slot
+    // on the platform first.
+    const upcomingSql =
+      filter === 'all'
+        ? upcomingCondition(now, STUDENT_ACTIVE_STATES)
+        : and(
+            upcomingCondition(now, STUDENT_ACTIVE_STATES),
+            lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday),
+          );
+    const [upcoming] = await db
       .select({
-        id: zuvyMentorSlotAvailability.id,
+        upcoming: sql<number>`COUNT(*) FILTER (WHERE ${upcomingSql})`,
+        ongoing: sql<number>`COUNT(*) FILTER (WHERE ${ongoingCondition(now, STUDENT_ACTIVE_STATES)})`,
       })
-      .from(zuvyMentorSlotAvailability)
-      .where(
-        filter === 'all'
-          ? gte(zuvyMentorSlotAvailability.slotStartDateTime, now)
-          : and(
-              gte(zuvyMentorSlotAvailability.slotStartDateTime, now),
-              lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday),
-            ),
-      );
-
-    const upcomingSlotIds = upcomingSlots.map((slot) => slot.id);
-
-    let upcomingCount = 0;
-
-    if (upcomingSlotIds.length > 0) {
-      const [upcoming] = await db
-        .select({
-          count: sql<number>`COUNT(*)`,
-        })
-        .from(zuvyMentorSlotBooking)
-        .where(
-          and(
-            eq(zuvyMentorSlotBooking.studentUserId, userIdBigInt),
-            eq(zuvyMentorSlotBooking.sessionLifecycleState, 'SCHEDULED'),
-            inArray(zuvyMentorSlotBooking.slotAvailabilityId, upcomingSlotIds),
-          ),
-        );
-
-      upcomingCount = Number(upcoming.count || 0);
-    }
+      .from(zuvyMentorSlotBooking)
+      .innerJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotAvailability.id,
+          zuvyMentorSlotBooking.slotAvailabilityId,
+        ),
+      )
+      .where(eq(zuvyMentorSlotBooking.studentUserId, userIdBigInt));
+    const upcomingCount = Number(upcoming?.upcoming || 0);
+    const ongoingCount = Number(upcoming?.ongoing || 0);
 
     // The cached row's other fields, as this response always carried them
     // (read only: nothing is created on read any more).
@@ -3919,6 +3918,7 @@ export class MentorSlotService {
         completed: Number(sessionStats.completedSessions || 0),
         cancelled: Number(sessionStats.cancelledSessions || 0),
         upcoming: upcomingCount,
+        ongoing: ongoingCount,
       },
 
       filter,

@@ -35,6 +35,7 @@ import { RecurrenceDto } from './recurrence/dto/recurrence.dto';
 import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
 import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-action.interceptor';
+import { parseWeekOffset, parseListPaging } from './query-params';
 
 // Class-level validation for every DTO in this controller — see the note on
 // MentorSlotController for why `transform` is off and what `whitelist` needs.
@@ -102,12 +103,12 @@ export class InstructorMentorSlotController {
   })
   async getMySlots(
     @Req() req,
-    @Query('weekOffset') weekOffset = 0,
+    @Query('weekOffset') weekOffset?: string,
     @Query('sort') sort: 'asc' | 'desc' = 'desc',
   ) {
     return this.mentorSlotService.getMySlots(
       Number(req.user[0].id),
-      Number(weekOffset),
+      parseWeekOffset(weekOffset),
       sort,
       Number(req.user[0].orgId),
     );
@@ -456,6 +457,7 @@ export class InstructorMentorSlotController {
     enum: [
       'all',
       'upcoming',
+      'ongoing',
       'action-needed',
       'completed',
       'missed',
@@ -463,7 +465,7 @@ export class InstructorMentorSlotController {
       'reschedule',
     ],
     description:
-      'The Sessions tabs. "reschedule" is the old name of "action-needed" (a student reschedule request waits for you).',
+      'The Sessions tabs. upcoming = not started yet; ongoing = happening now. "reschedule" is the old name of "action-needed" (a student reschedule request waits for you).',
   })
   @ApiQuery({
     name: 'sort',
@@ -490,18 +492,19 @@ export class InstructorMentorSlotController {
   async getMentorSessions(
     @Req() req,
     @Query('filter') filter?: string,
-    @Query('limit') limit = 10,
-    @Query('offset') offset = 0,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
     @Query('sort') sort?: string,
     @Query('sortBy') sortBy?: string,
   ) {
     const order = sessionListOrder(sortBy, sort);
+    const page = parseListPaging(limit, offset);
     return this.sessionService.getMentorSessions(
       BigInt(req.user[0].id),
       req.user[0].orgId,
       filter,
-      Number(limit),
-      Number(offset),
+      page.limit,
+      page.offset,
       order.sort,
       order.sortBy,
     );

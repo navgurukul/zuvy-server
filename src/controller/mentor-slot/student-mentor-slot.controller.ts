@@ -28,6 +28,7 @@ import { ProposeRescheduleDto } from './dto/reschedule.dto';
 import { MentorSearchDto } from './public/dto/mentor-search.dto';
 import { SkipOrgCheck } from 'src/rbac/decorators/skip-org-check.decorator';
 import { FeedbackDto } from './dto/feedback.dto';
+import { parseListPaging } from './query-params';
 
 // Class-level validation for every DTO in this controller — see the note on
 // MentorSlotController for why `transform` is off and what `whitelist` needs.
@@ -300,7 +301,7 @@ export class StudentMentorSlotController {
   @ApiQuery({
     name: 'filter',
     required: false,
-    enum: ['all', 'upcoming', 'completed', 'cancelled', 'missed'],
+    enum: ['all', 'upcoming', 'ongoing', 'completed', 'cancelled', 'missed'],
   })
   @ApiQuery({
     name: 'limit',
@@ -323,17 +324,18 @@ export class StudentMentorSlotController {
   async getMySessions(
     @Req() req,
     @Query('filter') filter?: string,
-    @Query('limit') limit = 10,
-    @Query('offset') offset = 0,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
     @Query('sort') sort?: string,
     @Query('sortBy') sortBy?: string,
   ) {
     const order = sessionListOrder(sortBy, sort);
+    const page = parseListPaging(limit, offset);
     return this.sessionService.getStudentSessions(
       BigInt(req.user[0].id),
       filter,
-      Number(limit),
-      Number(offset),
+      page.limit,
+      page.offset,
       order.sort,
       order.sortBy,
     );

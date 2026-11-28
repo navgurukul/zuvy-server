@@ -3,10 +3,12 @@
  * only (refuses any other DB_NAME):
  *   F1. a mentor's bookable slots come soonest first
  *   F2. session lists take sortBy=start (next session first), and paging is stable
- *   F3. mentor metrics count live (IN_PROGRESS) sessions as upcoming, and a
- *       30d/3m period with no sessions keeps the full response shape
+ *   F3. ongoing = happening now, upcoming = not started, in the lists, counts,
+ *       metrics and week view; a 30d/3m period keeps the full metrics shape
  *   F4. rules carry maxAcceptedReschedules (both session lists, eligibility)
  *   F5. eligibility checks enrolment, as booking does
+ *   F6. every rules block carries every rule number; alerts can be marked
+ *       read only by their owner
  *
  *   npx ts-node --transpile-only -P tsconfig.json -r tsconfig-paths/register scripts/e2e-followups-sort-metrics-access.ts
  *
@@ -387,16 +389,24 @@ async function main() {
     );
 
     await section(
-      'F3. Mentor metrics: live sessions are upcoming',
+      'F3. Ongoing: lists, counts, metrics and the week view',
       async () => {
         const metrics = new MentorMetricsService();
-        const upcoming = async (filter = 'all') =>
-          (await metrics.getMentorMetrics(BigInt(MENTOR), ORG, filter)).sessions
-            .upcoming;
-        const before = await upcoming();
+        const m = async (filter = 'all') =>
+          (await metrics.getMentorMetrics(BigInt(MENTOR), ORG, filter))
+            .sessions;
+        const mList = (filter: string) =>
+          sessions.getMentorSessions(BigInt(MENTOR), ORG, filter, 500, 0);
+        const sList = (filter: string) =>
+          sessions.getStudentSessions(BigInt(STUDENT), filter, 500, 0);
+        const has = (list: any, id: number) =>
+          list.data.some((d: any) => Number(d.booking.id) === id);
+        const m0 = await m();
+        const mc0 = (await mList('all')).counts;
+        const sc0 = (await sList('all')).counts;
 
         // Make b2 a live session: its slot now runs from 10 minutes ago to
-        // 35 minutes ahead, and it is IN_PROGRESS. Only this run's rows change.
+        // 35 minutes ahead. Only this run's rows change.
         const now = Date.now();
         await db
           .update(schema.zuvyMentorSlotAvailability)
@@ -406,25 +416,84 @@ async function main() {
           })
           .where(eq(schema.zuvyMentorSlotAvailability.id, s2.id));
         movedSlotIds.push(s2.id);
+
+        // Still SCHEDULED (the lifecycle job runs once a minute): already ongoing.
+        const sOngoing = await sList('ongoing');
+        report(
+          'started but still SCHEDULED: in Ongoing, not in Upcoming (student)',
+          has(sOngoing, b2) && !has(await sList('upcoming'), b2),
+        );
         await db
           .update(schema.zuvyMentorSlotBooking)
           .set({ sessionLifecycleState: 'IN_PROGRESS' })
           .where(eq(schema.zuvyMentorSlotBooking.id, b2));
 
-        const live = await upcoming();
+        const mOn = await mList('ongoing');
+        const mUp = await mList('upcoming');
         report(
-          'a live session still counts as upcoming (it dropped out before)',
-          live === before,
-          `${before} -> ${live}`,
+          'mentor: live session in Ongoing, not in Upcoming',
+          has(mOn, b2) && !has(mUp, b2),
         );
-        const today = await upcoming('30d');
+        const card = mOn.data.find((d: any) => Number(d.booking.id) === b2);
         report(
-          'with a 30d period, the live session counts (it starts today)',
-          today >= 1,
-          `${today}`,
+          'mentor card in Ongoing: IN_PROGRESS, join on',
+          card?.displayState === 'IN_PROGRESS' && card.actions.join.allowed,
+          card?.displayState,
+        );
+        report(
+          'mentor counts: ongoing +1, upcoming −1, rows = counts',
+          Number(mOn.counts.ongoing) === Number(mc0.ongoing) + 1 &&
+            Number(mOn.counts.upcoming) === Number(mc0.upcoming) - 1 &&
+            mOn.data.length === Number(mOn.counts.ongoing) &&
+            mUp.data.length === Number(mUp.counts.upcoming),
+          JSON.stringify({ before: mc0, after: mOn.counts }),
+        );
+        const sOn = await sList('ongoing');
+        report(
+          'student counts: ongoing +1, upcoming −1, rows = counts',
+          Number(sOn.counts.ongoing) === Number(sc0.ongoing) + 1 &&
+            Number(sOn.counts.upcoming) === Number(sc0.upcoming) - 1 &&
+            sOn.data.length === Number(sOn.counts.ongoing),
+          JSON.stringify({ before: sc0, after: sOn.counts }),
+        );
+        const m1 = await m();
+        report(
+          'metrics: ongoing +1, upcoming −1 (same as the tabs)',
+          m1.ongoing === m0.ongoing + 1 && m1.upcoming === m0.upcoming - 1,
+          `${JSON.stringify(m0)} -> ${JSON.stringify(m1)}`,
+        );
+        const m30 = await m('30d');
+        report(
+          'metrics 30d: ongoing counts the live session too',
+          m30.ongoing >= 1,
+          JSON.stringify(m30),
+        );
+        const sm: any = await svc.getStudentMetrics(STUDENT, 'all');
+        report(
+          'student metrics: ongoing 1, upcoming matches the Upcoming tab',
+          sm.sessions.ongoing === 1 &&
+            sm.sessions.upcoming === Number(sOn.counts.upcoming),
+          JSON.stringify(sm.sessions),
+        );
+        const week = await svc.getMySlots(MENTOR, 0, 'asc', ORG);
+        const ws = week.slots.find((x: any) => x.id === s2.id);
+        report(
+          'week view: a live booked slot is "booked", not "past", and counts as booked',
+          ws?.state === 'booked' &&
+            /This session is happening now.$/.test(ws.message) &&
+            ws.canRemove === false &&
+            ws.removeBlockedReason === 'SLOT_PAST' &&
+            week.summary.booked >= 1,
+          JSON.stringify(
+            ws && {
+              state: ws.state,
+              message: ws.message,
+              why: ws.removeBlockedReason,
+            },
+          ),
         );
 
-        // Over: the slot ended 5 minutes ago -> no longer upcoming.
+        // Over: the slot ended 5 minutes ago -> neither ongoing nor upcoming.
         await db
           .update(schema.zuvyMentorSlotAvailability)
           .set({
@@ -432,11 +501,18 @@ async function main() {
             slotEndDateTime: new Date(now - 5 * MIN),
           })
           .where(eq(schema.zuvyMentorSlotAvailability.id, s2.id));
-        const ended = await upcoming();
+        const m2 = await m();
         report(
-          'a session whose slot has ended is not upcoming',
-          ended === before - 1,
-          `${before} -> ${ended}`,
+          'ended: not ongoing, not upcoming',
+          m2.ongoing === m0.ongoing &&
+            m2.upcoming === m0.upcoming - 1 &&
+            !has(await mList('ongoing'), b2),
+          JSON.stringify(m2),
+        );
+        const week2 = await svc.getMySlots(MENTOR, 0, 'asc', ORG);
+        report(
+          'week view after the end: "past"',
+          week2.slots.find((x: any) => x.id === s2.id)?.state === 'past',
         );
 
         // Cancelled: b6 no longer upcoming.
@@ -446,11 +522,11 @@ async function main() {
           'mentor',
           MENTOR,
         );
-        const afterCancel = await upcoming();
+        const m3 = await m();
         report(
           'a cancelled session is not upcoming',
-          afterCancel === ended - 1,
-          `${ended} -> ${afterCancel}`,
+          m3.upcoming === m2.upcoming - 1,
+          `${m2.upcoming} -> ${m3.upcoming}`,
         );
 
         const full: any = await metrics.getMentorMetrics(
@@ -561,6 +637,87 @@ async function main() {
         refused,
       );
     });
+    await section(
+      'F6. Full rules everywhere; alerts only for their owner',
+      async () => {
+        const keys = [
+          'creditsCountedFrom',
+          'gapDays',
+          'joinOpenMinutes',
+          'maxAcceptedReschedules',
+          'minSlotLeadDays',
+          'noticeHours',
+          'reasonMinLength',
+          'totalCredits',
+        ];
+        const ok = (r: any) =>
+          JSON.stringify(Object.keys(r || {}).sort()) === JSON.stringify(keys);
+        const e = await svc.getBookingEligibility(STUDENT);
+        const st = await sessions.getStudentSessions(
+          BigInt(STUDENT),
+          'all',
+          1,
+          0,
+        );
+        const mt = await sessions.getMentorSessions(
+          BigInt(MENTOR),
+          ORG,
+          'all',
+          1,
+          0,
+        );
+        const wk = await svc.getMySlots(MENTOR, 0, 'asc', ORG);
+        report(
+          'eligibility, both session lists and the week view carry every rule number',
+          ok(e.rules) &&
+            ok(st.rules) &&
+            ok(mt.rules) &&
+            ok(wk.rules) &&
+            wk.rules.minSlotLeadDays === 4 &&
+            e.rules.noticeHours === 72,
+          JSON.stringify([e.rules, wk.rules]),
+        );
+        const ns = svc.notificationService;
+        const mine = (
+          await ns.getUserNotifications(BigInt(MENTOR), ORG)
+        ).data.find(
+          (n: any) =>
+            n.referenceType === 'booking' &&
+            [b2, b4, b6].includes(Number(n.referenceId)),
+        );
+        if (!mine) {
+          report('found a test alert for the mentor', false);
+          return;
+        }
+        let refused = '';
+        try {
+          await ns.markAsRead(mine.id, BigInt(STUDENT));
+        } catch (error: any) {
+          refused = `${error?.getStatus?.()} ${error.message}`;
+        }
+        const row = (
+          await db.execute(
+            sql`SELECT is_read FROM main.zuvy_notifications WHERE id = ${mine.id}`,
+          )
+        ).rows[0];
+        report(
+          "someone else's alert: 404 and left unread",
+          refused === '404 Notification not found.' && row?.is_read === false,
+          `${refused} is_read=${row?.is_read}`,
+        );
+        const res = await ns.markAsRead(mine.id, BigInt(MENTOR));
+        const row2 = (
+          await db.execute(
+            sql`SELECT is_read FROM main.zuvy_notifications WHERE id = ${mine.id}`,
+          )
+        ).rows[0];
+        report(
+          'own alert: marked read',
+          res?.message === 'Notification marked as read.' &&
+            row2?.is_read === true,
+        );
+      },
+    );
   } finally {
     console.log('\n--- Clean-up ---');
     config.setOverridesForTesting(null);

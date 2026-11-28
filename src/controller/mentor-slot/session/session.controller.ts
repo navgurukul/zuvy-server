@@ -19,6 +19,7 @@ import {
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { SessionService } from './session.service';
 import { sessionListOrder } from './session-order';
+import { parseListPaging } from '../query-params';
 
 @ApiTags('Mentor Sessions')
 @ApiBearerAuth('JWT-auth')
@@ -37,7 +38,7 @@ export class SessionController {
   @ApiQuery({
     name: 'filter',
     required: false,
-    enum: ['all', 'upcoming', 'completed', 'cancelled'],
+    enum: ['all', 'upcoming', 'ongoing', 'completed', 'cancelled', 'missed'],
   })
   @ApiQuery({
     name: 'limit',
@@ -61,17 +62,18 @@ export class SessionController {
   async getMySessions(
     @Req() req,
     @Query('filter') filter?: string,
-    @Query('limit') limit = 10,
-    @Query('offset') offset = 0,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
     @Query('sort') sort?: string,
     @Query('sortBy') sortBy?: string,
   ) {
     const order = sessionListOrder(sortBy, sort);
+    const page = parseListPaging(limit, offset);
     return this.sessionService.getStudentSessions(
       BigInt(req.user[0].id),
       filter,
-      Number(limit),
-      Number(offset),
+      page.limit,
+      page.offset,
       order.sort,
       order.sortBy,
     );
@@ -91,7 +93,16 @@ export class SessionController {
   @ApiQuery({
     name: 'filter',
     required: false,
-    enum: ['all', 'upcoming', 'reschedule', 'completed', 'cancelled'],
+    enum: [
+      'all',
+      'upcoming',
+      'ongoing',
+      'action-needed',
+      'reschedule',
+      'completed',
+      'missed',
+      'cancelled',
+    ],
   })
   @ApiQuery({
     name: 'sort',
@@ -119,18 +130,19 @@ export class SessionController {
   async getMentorSessions(
     @Req() req,
     @Query('filter') filter?: string,
-    @Query('limit') limit = 10,
-    @Query('offset') offset = 0,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
     @Query('sort') sort?: string,
     @Query('sortBy') sortBy?: string,
   ) {
     const order = sessionListOrder(sortBy, sort);
+    const page = parseListPaging(limit, offset);
     return this.sessionService.getMentorSessions(
       BigInt(req.user[0].id),
       req.user[0].orgId,
       filter,
-      Number(limit),
-      Number(offset),
+      page.limit,
+      page.offset,
       order.sort,
       order.sortBy,
     );
