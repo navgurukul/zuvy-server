@@ -29,16 +29,25 @@ import { CreditService } from '../mentorship-rules/credit.service';
 import {
   bookingCountsTowardCredits,
   creditData,
+  mentorshipRules,
 } from '../mentorship-rules/mentorship-rules';
 import { CardCredits, buildSessionCard } from './session-card';
 import { buildMentorSessionCard } from './mentor-session-card';
+import {
+  MENTOR_ACTIVE_STATES,
+  STUDENT_ACTIVE_STATES,
+  ongoingCondition,
+  upcomingCondition,
+} from './session-tabs';
+import {
+  SessionSortBy,
+  SessionSortOrder,
+  sessionListOrder,
+  sessionOrderBy,
+} from './session-order';
 
 // The slot a pending reschedule would move the booking to.
 const proposedSlot = alias(zuvyMentorSlotAvailability, 'proposed_slot');
-
-// Not cancelled and not over yet. RESCHEDULE_PENDING and IN_PROGRESS used to
-// be left out, so those sessions vanished from Upcoming.
-const UPCOMING_STATES = ['SCHEDULED', 'RESCHEDULE_PENDING', 'IN_PROGRESS'];
 
 @Injectable()
 export class SessionService {
@@ -67,28 +76,33 @@ export class SessionService {
    * the recording, and whether it uses a credit. The response adds the
    * student's credits, the rule numbers and the server's clock.
    *
-   * filter: all | upcoming (not cancelled, not yet over: scheduled,
-   * reschedule requested or in progress) | completed | cancelled | missed.
+   * filter: all | upcoming (not cancelled, not started yet; includes a
+   * session with a pending reschedule request) | ongoing (not cancelled,
+   * started and not ended: happening now) | completed | cancelled | missed.
+   * sortBy: booked (default, when the booking was made) | start (when the
+   * session starts); sort: desc (default) | asc.
    */
   async getStudentSessions(
     userId: bigint,
     filter = 'all',
     limit = 10,
     offset = 0,
-    sort: 'asc' | 'desc' = 'desc',
+    sort: SessionSortOrder = 'desc',
+    sortBy: SessionSortBy = 'booked',
   ) {
     // Lifecycle transitions (SCHEDULED -> IN_PROGRESS -> COMPLETED/MISSED) are
     // handled only by MentorSlotJob.handleSessionTransitions, which runs every
     // minute. This read path used to write those transitions too, racing the
     // cron with different rules. See MDA-09.
-    void sort;
-    const conditions = [eq(zuvyMentorSlotBooking.studentUserId, userId)];
+    const now = new Date();
+    const conditions: any[] = [eq(zuvyMentorSlotBooking.studentUserId, userId)];
 
     if (filter === 'upcoming') {
-      conditions.push(
-        ne(zuvyMentorSlotBooking.status, 'cancelled'),
-        inArray(zuvyMentorSlotBooking.sessionLifecycleState, UPCOMING_STATES),
-      );
+      conditions.push(upcomingCondition(now, STUDENT_ACTIVE_STATES));
+    }
+
+    if (filter === 'ongoing') {
+      conditions.push(ongoingCondition(now, STUDENT_ACTIVE_STATES));
     }
 
     if (filter === 'completed') {
@@ -108,23 +122,31 @@ export class SessionService {
     }
 
     const config = await this.mentorshipConfig.get();
-    const now = new Date();
-    const rows = await this.studentSessionRows(and(...conditions), {
-      limit,
-      offset,
-    });
+    const rows = await this.studentSessionRows(
+      and(...conditions),
+      { limit, offset },
+      sessionListOrder(sortBy, sort),
+    );
     const credits = await this.creditService.getState(userId, config, db, now);
     const cards = await this.studentCards(rows, config, now, credits);
 
     const [counts] = await db
       .select({
         total: sql<number>`COUNT(*)`,
-        upcoming: sql<number>`COUNT(*) FILTER (WHERE status <> 'cancelled' AND session_lifecycle_state IN ('SCHEDULED', 'RESCHEDULE_PENDING', 'IN_PROGRESS'))`,
-        completed: sql<number>`COUNT(*) FILTER (WHERE session_lifecycle_state = 'COMPLETED')`,
-        cancelled: sql<number>`COUNT(*) FILTER (WHERE status = 'cancelled')`,
-        missed: sql<number>`COUNT(*) FILTER (WHERE session_lifecycle_state = 'MISSED')`,
+        upcoming: sql<number>`COUNT(*) FILTER (WHERE ${upcomingCondition(now, STUDENT_ACTIVE_STATES)})`,
+        ongoing: sql<number>`COUNT(*) FILTER (WHERE ${ongoingCondition(now, STUDENT_ACTIVE_STATES)})`,
+        completed: sql<number>`COUNT(*) FILTER (WHERE ${zuvyMentorSlotBooking.sessionLifecycleState} = 'COMPLETED')`,
+        cancelled: sql<number>`COUNT(*) FILTER (WHERE ${zuvyMentorSlotBooking.status} = 'cancelled')`,
+        missed: sql<number>`COUNT(*) FILTER (WHERE ${zuvyMentorSlotBooking.sessionLifecycleState} = 'MISSED')`,
       })
       .from(zuvyMentorSlotBooking)
+      .leftJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotAvailability.id,
+          zuvyMentorSlotBooking.slotAvailabilityId,
+        ),
+      )
       .where(and(eq(zuvyMentorSlotBooking.studentUserId, userId)));
 
     return {
@@ -132,18 +154,19 @@ export class SessionService {
       counts,
       // The header: "Credits: 1 of 3 left · Used: 2 · Next booking opens …"
       credits: creditData(credits),
-      rules: {
-        noticeHours: config.noticeHours,
-        joinOpenMinutes: config.joinOpenMinutes,
-      },
+      rules: mentorshipRules(config),
       serverTime: now,
     };
   }
 
-  /** The student's bookings with what their cards need, newest booking first. */
+  /** The student's bookings with what their cards need, newest booking first by default. */
   private async studentSessionRows(
     where: any,
     page?: { limit: number; offset: number },
+    order: { sortBy: SessionSortBy; sort: SessionSortOrder } = {
+      sortBy: 'booked',
+      sort: 'desc',
+    },
   ) {
     let query = db
       .select({
@@ -182,10 +205,7 @@ export class SessionService {
         ),
       )
       .where(where)
-      .orderBy(
-        desc(zuvyMentorSlotBooking.bookedAt),
-        desc(zuvyMentorSlotBooking.id),
-      )
+      .orderBy(...sessionOrderBy(order.sortBy, order.sort))
       .$dynamic();
     if (page) query = query.limit(page.limit).offset(page.offset);
     return query;
@@ -305,9 +325,11 @@ export class SessionService {
    * student's credits. The response adds counts for every tab, the rule
    * numbers and the server's clock.
    *
-   * filter (tabs): all | upcoming (scheduled or live, no request waiting) |
-   * action-needed (a student's reschedule request waits; old name
+   * filter (tabs): all | upcoming (not started yet, no request waiting) |
+   * ongoing (started and not ended: happening now) | action-needed (a student's reschedule request waits; old name
    * "reschedule") | completed | missed | cancelled.
+   * sortBy: booked (default, when the booking was made) | start (when the
+   * session starts); sort: desc (default) | asc.
    */
   async getMentorSessions(
     userId: bigint,
@@ -315,23 +337,23 @@ export class SessionService {
     filter = 'all',
     limit = 10,
     offset = 0,
-    sort: 'asc' | 'desc' = 'desc',
+    sort: SessionSortOrder = 'desc',
+    sortBy: SessionSortBy = 'booked',
   ) {
     // See the note in getStudentSessions above — MDA-09.
     const mine = [
       eq(zuvyMentorSlotBooking.mentorUserId, userId),
       eq(zuvyMentorSlotBooking.organizationId, organizationId),
     ];
-    const conditions = [...mine];
+    const now = new Date();
+    const conditions: any[] = [...mine];
 
     if (filter === 'upcoming') {
-      conditions.push(
-        ne(zuvyMentorSlotBooking.status, 'cancelled'),
-        inArray(zuvyMentorSlotBooking.sessionLifecycleState, [
-          'SCHEDULED',
-          'IN_PROGRESS',
-        ]),
-      );
+      conditions.push(upcomingCondition(now, MENTOR_ACTIVE_STATES));
+    }
+
+    if (filter === 'ongoing') {
+      conditions.push(ongoingCondition(now, MENTOR_ACTIVE_STATES));
     }
 
     if (filter === 'action-needed' || filter === 'reschedule') {
@@ -361,34 +383,40 @@ export class SessionService {
     }
 
     const config = await this.mentorshipConfig.get();
-    const now = new Date();
-    const rows = await this.mentorSessionRows(and(...conditions), sort, {
-      limit,
-      offset,
-    });
+    const rows = await this.mentorSessionRows(
+      and(...conditions),
+      { limit, offset },
+      sessionListOrder(sortBy, sort),
+    );
     const cards = await this.mentorCards(rows, organizationId, config, now);
 
+    const actionNeededSql = sql`${zuvyMentorSlotBooking.status} <> 'cancelled' AND ${zuvyMentorSlotBooking.rescheduleStatus} = 'pending' AND ${zuvyMentorSlotBooking.sessionLifecycleState} = 'RESCHEDULE_PENDING'`;
     const [counts] = await db
       .select({
         total: sql<number>`COUNT(*)`,
-        upcoming: sql<number>`COUNT(*) FILTER (WHERE status <> 'cancelled' AND session_lifecycle_state IN ('SCHEDULED', 'IN_PROGRESS'))`,
-        actionNeeded: sql<number>`COUNT(*) FILTER (WHERE status <> 'cancelled' AND reschedule_status = 'pending' AND session_lifecycle_state = 'RESCHEDULE_PENDING')`,
-        completed: sql<number>`COUNT(*) FILTER (WHERE session_lifecycle_state = 'COMPLETED')`,
-        missed: sql<number>`COUNT(*) FILTER (WHERE session_lifecycle_state = 'MISSED')`,
-        cancelled: sql<number>`COUNT(*) FILTER (WHERE status = 'cancelled')`,
+        upcoming: sql<number>`COUNT(*) FILTER (WHERE ${upcomingCondition(now, MENTOR_ACTIVE_STATES)})`,
+        ongoing: sql<number>`COUNT(*) FILTER (WHERE ${ongoingCondition(now, MENTOR_ACTIVE_STATES)})`,
+        actionNeeded: sql<number>`COUNT(*) FILTER (WHERE ${actionNeededSql})`,
+        completed: sql<number>`COUNT(*) FILTER (WHERE ${zuvyMentorSlotBooking.sessionLifecycleState} = 'COMPLETED')`,
+        missed: sql<number>`COUNT(*) FILTER (WHERE ${zuvyMentorSlotBooking.sessionLifecycleState} = 'MISSED')`,
+        cancelled: sql<number>`COUNT(*) FILTER (WHERE ${zuvyMentorSlotBooking.status} = 'cancelled')`,
         // Old name of actionNeeded, kept for existing screens.
-        reschedule: sql<number>`COUNT(*) FILTER (WHERE status <> 'cancelled' AND reschedule_status = 'pending' AND session_lifecycle_state = 'RESCHEDULE_PENDING')`,
+        reschedule: sql<number>`COUNT(*) FILTER (WHERE ${actionNeededSql})`,
       })
       .from(zuvyMentorSlotBooking)
+      .leftJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotAvailability.id,
+          zuvyMentorSlotBooking.slotAvailabilityId,
+        ),
+      )
       .where(and(...mine));
 
     return {
       data: cards,
       counts,
-      rules: {
-        noticeHours: config.noticeHours,
-        joinOpenMinutes: config.joinOpenMinutes,
-      },
+      rules: mentorshipRules(config),
       serverTime: now,
     };
   }
@@ -396,8 +424,11 @@ export class SessionService {
   /** The mentor's bookings with what their cards need. */
   private async mentorSessionRows(
     where: any,
-    sort: 'asc' | 'desc' = 'desc',
     page?: { limit: number; offset: number },
+    order: { sortBy: SessionSortBy; sort: SessionSortOrder } = {
+      sortBy: 'booked',
+      sort: 'desc',
+    },
   ) {
     let query = db
       .select({
@@ -431,12 +462,7 @@ export class SessionService {
         ),
       )
       .where(where)
-      .orderBy(
-        sort === 'asc'
-          ? zuvyMentorSlotBooking.bookedAt
-          : desc(zuvyMentorSlotBooking.bookedAt),
-        desc(zuvyMentorSlotBooking.id),
-      )
+      .orderBy(...sessionOrderBy(order.sortBy, order.sort))
       .$dynamic();
     if (page) query = query.limit(page.limit).offset(page.offset);
     return query;

@@ -33,6 +33,7 @@ import { FeedbackDto } from './dto/feedback.dto';
 import { CreateSlotDto } from './dto/create-slot.dto';
 import { AttendanceDto } from './dto/attendance.dto';
 import { UpdateMentorProfileDto } from './dto/update-mentor-profile.dto';
+import { parseWeekOffset } from './query-params';
 
 // Class-level so every DTO in this controller is validated, not just the
 // routes someone remembered to annotate (main.ts registers no global pipe).
@@ -236,12 +237,12 @@ export class MentorSlotController {
   @Get('my')
   async getMySlots(
     @Req() req,
-    @Query('weekOffset') weekOffset = 0,
+    @Query('weekOffset') weekOffset?: string,
     @Query('sort') sort: 'asc' | 'desc' = 'desc',
   ) {
     return this.mentorSlotService.getMySlots(
       Number(req.user[0].id),
-      Number(weekOffset),
+      parseWeekOffset(weekOffset),
       sort,
       Number(req.user[0].orgId),
     );

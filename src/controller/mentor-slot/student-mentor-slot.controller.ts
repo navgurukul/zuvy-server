@@ -20,6 +20,7 @@ import {
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { MentorSlotService } from './mentor-slot.service';
 import { SessionService } from './session/session.service';
+import { sessionListOrder } from './session/session-order';
 import { MentorPublicService } from './public/mentor-public.service';
 import { BookSlotDto } from './dto/book-slot.dto';
 import { CancelBookingDto } from './dto/cancel-booking.dto';
@@ -27,6 +28,7 @@ import { ProposeRescheduleDto } from './dto/reschedule.dto';
 import { MentorSearchDto } from './public/dto/mentor-search.dto';
 import { SkipOrgCheck } from 'src/rbac/decorators/skip-org-check.decorator';
 import { FeedbackDto } from './dto/feedback.dto';
+import { parseListPaging } from './query-params';
 
 // Class-level validation for every DTO in this controller — see the note on
 // MentorSlotController for why `transform` is off and what `whitelist` needs.
@@ -146,7 +148,7 @@ export class StudentMentorSlotController {
   @ApiOperation({
     summary: "The student's mentorship credits and the booking rules",
     description:
-      'credits: creditsAssigned, creditsUsed, creditsLeft, nextEligibleDate (when the 2-week gap ends, null when the student can book now or has no credits left), canBook, blockReason (NO_CREDITS | GAP_ACTIVE | null). rules: the numbers in force. earliestBookableStart: slots starting before this cannot be booked. serverTime: use it instead of the device clock.',
+      'credits: creditsAssigned, creditsUsed, creditsLeft, nextEligibleDate (when the 2-week gap ends, null when the student can book now or has no credits left), canBook, blockReason (NO_CREDITS | GAP_ACTIVE | MENTORSHIP_NOT_AVAILABLE | null). access: { allowed, code (MENTORSHIP_NOT_AVAILABLE | null), message } — not allowed without an active enrolment in a course with mentorship, and then canBook is false. rules: the numbers in force, including maxAcceptedReschedules. earliestBookableStart: slots starting before this cannot be booked. serverTime: use it instead of the device clock.',
   })
   async getBookingEligibility(@Req() req) {
     return this.mentorSlotService.getBookingEligibility(Number(req.user[0].id));
@@ -299,7 +301,7 @@ export class StudentMentorSlotController {
   @ApiQuery({
     name: 'filter',
     required: false,
-    enum: ['all', 'upcoming', 'completed', 'cancelled', 'missed'],
+    enum: ['all', 'upcoming', 'ongoing', 'completed', 'cancelled', 'missed'],
   })
   @ApiQuery({
     name: 'limit',
@@ -311,17 +313,31 @@ export class StudentMentorSlotController {
     required: false,
     type: Number,
   })
+  @ApiQuery({ name: 'sort', required: false, enum: ['asc', 'desc'] })
+  @ApiQuery({
+    name: 'sortBy',
+    required: false,
+    enum: ['booked', 'start'],
+    description:
+      'booked (default): when the booking was made. start: when the session starts (with sort=asc, the next session first).',
+  })
   async getMySessions(
     @Req() req,
     @Query('filter') filter?: string,
-    @Query('limit') limit = 10,
-    @Query('offset') offset = 0,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('sort') sort?: string,
+    @Query('sortBy') sortBy?: string,
   ) {
+    const order = sessionListOrder(sortBy, sort);
+    const page = parseListPaging(limit, offset);
     return this.sessionService.getStudentSessions(
       BigInt(req.user[0].id),
       filter,
-      Number(limit),
-      Number(offset),
+      page.limit,
+      page.offset,
+      order.sort,
+      order.sortBy,
     );
   }
 

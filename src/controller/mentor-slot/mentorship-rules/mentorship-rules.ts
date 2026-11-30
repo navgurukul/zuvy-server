@@ -237,6 +237,29 @@ export function assertSlotLeadTime(
 }
 
 /** The credit fields every response carries. */
+/**
+ * Cancel and reschedule reasons need at least this many characters (the
+ * DTOs validate it; screens read it from `rules.reasonMinLength`).
+ */
+export const REASON_MIN_LENGTH = 10;
+
+/**
+ * Every rule number from the config, for `rules` in the responses. Screens
+ * read these instead of hard-coding them (Ops can change any of them).
+ */
+export function mentorshipRules(config: MentorshipConfig) {
+  return {
+    totalCredits: config.totalCredits,
+    gapDays: config.gapDays,
+    noticeHours: config.noticeHours,
+    joinOpenMinutes: config.joinOpenMinutes,
+    maxAcceptedReschedules: config.maxAcceptedReschedules,
+    minSlotLeadDays: config.minSlotLeadDays,
+    creditsCountedFrom: config.creditsCountedFrom,
+    reasonMinLength: REASON_MIN_LENGTH,
+  };
+}
+
 export function creditData(state: CreditState) {
   return {
     creditsAssigned: state.creditsAssigned,
