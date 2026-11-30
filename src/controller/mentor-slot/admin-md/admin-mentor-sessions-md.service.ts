@@ -607,7 +607,6 @@ export class AdminMentorSessionsService {
     query: AdminMentorSessionsFilterDto,
   ) {
     const where = await this.buildSessionsWhere(user, query);
-
     const booking = zuvyMentorSlotBooking;
     const isCancelled = sql`(COALESCE(${booking.status}, '') = 'cancelled' OR COALESCE(${booking.sessionLifecycleState}, '') = 'CANCELLED')`;
     const notCancelled = sql`NOT ${isCancelled}`;
@@ -630,6 +629,7 @@ export class AdminMentorSessionsService {
         scheduledSessions: sql<number>`COUNT(*) FILTER (WHERE ${booking.sessionLifecycleState} = 'SCHEDULED' AND ${notCancelled})`,
         studentNoShows: sql<number>`COUNT(*) FILTER (WHERE ${studentNoShow})`,
         mentorNoShows: sql<number>`COUNT(*) FILTER (WHERE ${mentorNoShow})`,
+        viewMentorship: sql<boolean>`COALESCE(BOOL_OR(${zuvyBootcampType.mentorshipEnabled}), false)`,
         // AVG ignores NULL ratings.
         averageMentorRating: sql<
           string | null
@@ -649,6 +649,10 @@ export class AdminMentorSessionsService {
           zuvyMentorSlotManagement.id,
           zuvyMentorSlotAvailability.mentorSlotManagementId,
         ),
+      )
+      .leftJoin(
+        zuvyBootcampType,
+        eq(zuvyBootcampType.bootcampId, zuvyMentorSlotManagement.bootcampId),
       )
       .leftJoin(
         zuvyBatchEnrollments,
@@ -677,6 +681,7 @@ export class AdminMentorSessionsService {
         mentorNoShows: Number(row.mentorNoShows),
         averageMentorRating: toAvg(row.averageMentorRating),
         averageStudentRating: toAvg(row.averageStudentRating),
+        viewMentorship: row.viewMentorship,
       },
     };
   }
