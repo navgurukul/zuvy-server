@@ -128,7 +128,6 @@ export class AdminMentorSessionsController {
 
   @Get('mentor-sessions/:bookingId')
   // @UseGuards(PermissionsGuard)
-  // @RequirePermissions('viewMentorship')
   @ApiOperation({ summary: 'Get complete details for a mentorship session' })
   @ApiResponse({ status: 200, description: 'Mentorship session details' })
   @ApiResponse({

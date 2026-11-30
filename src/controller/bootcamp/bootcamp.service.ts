@@ -46,7 +46,7 @@ import { STATUS_CODES } from 'src/helpers';
 import { getStudentIdsByUserId } from 'src/helpers/studentIds';
 import { ContentService } from '../content/content.service';
 import { RbacAllocPermsService } from '../../rbac/rbac.alloc-perms.service';
-import { ResourceList, VIEW_MENTORSHIP_PERMISSION } from 'src/rbac/utility';
+import { ResourceList } from 'src/rbac/utility';
 import { RbacService } from 'src/rbac/rbac.service';
 import { AttendanceCalculationService } from 'src/services/attendance/attendance-calculation.service';
 
@@ -610,32 +610,14 @@ export class BootcampService {
         ResourceList.setting.read,
       ];
       const [grantedPermissions, [bootcampType]] = await Promise.all([
-        this.rbacService.getAllPermissions(
-          role,
-          [...targetPermissions, VIEW_MENTORSHIP_PERMISSION],
-          orgId,
-          id,
-        ),
+        this.rbacService.getAllPermissions(role, targetPermissions, orgId, id),
         db
           .select({ mentorshipEnabled: zuvyBootcampType.mentorshipEnabled })
           .from(zuvyBootcampType)
           .where(eq(zuvyBootcampType.bootcampId, id))
           .limit(1),
       ]);
-      // Mentorship tab: needs the course setting AND the (course-scoped) permission.
-      // if (grantedPermissions?.permissions) {
-      //   grantedPermissions.permissions[VIEW_MENTORSHIP_PERMISSION] =
-      //     Boolean(grantedPermissions.permissions[VIEW_MENTORSHIP_PERMISSION]) &&
-      //     Boolean(bootcampType?.mentorshipEnabled);
-      // }
 
-      const viewMentorship =
-        Boolean(
-          grantedPermissions?.permissions?.[VIEW_MENTORSHIP_PERMISSION],
-        ) && Boolean(bootcampType?.mentorshipEnabled);
-      if (grantedPermissions?.permissions) {
-        delete grantedPermissions.permissions[VIEW_MENTORSHIP_PERMISSION];
-      }
       return [
         null,
         {
@@ -643,9 +625,8 @@ export class BootcampService {
           message: 'Bootcamp fetched successfully',
           code: 200,
           bootcamp: { ...bootcamp[0], ...res },
-
           leaderboardEnabled: (bootcamp[0] as any)?.leaderboardEnabled ?? false,
-          viewMentorship,
+          mentorshipEnabled: Boolean(bootcampType?.mentorshipEnabled),
           ...grantedPermissions,
         },
       ];

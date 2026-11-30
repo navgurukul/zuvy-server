@@ -44,8 +44,6 @@ import {
   AdminMentorsQueryDto,
   MentorSessionAttendanceFilter,
 } from './dto/admin-mentor-sessions-query.dto';
-import { RbacPermissionService } from '../../../rbac/rbac.permission.service';
-import { VIEW_MENTORSHIP_PERMISSION } from '../../../rbac/utility';
 import {
   LATE_JOIN_THRESHOLD_MINUTES,
   summarizeBookingAttendance,
@@ -75,8 +73,6 @@ interface AdminRequester {
 
 @Injectable()
 export class AdminMentorSessionsService {
-  constructor(private readonly rbacPermissionService: RbacPermissionService) {}
-
   /* ==========================================================================
      ORG ACCESS RESOLUTION
   ========================================================================== */
@@ -103,10 +99,6 @@ export class AdminMentorSessionsService {
       if (!org) throw new NotFoundException('Organization not found');
       return requestedOrgId;
     }
-
-    // Non-admin roles are allowed past this point only for the token's org;
-    // every caller then enforces course-level viewMentorship via
-    // assertMentorshipAccess.
 
     // Roles on the JWT user are resolved for the token's org, so an org admin
     // is only trusted for that org — never for an arbitrary orgId.
@@ -154,35 +146,9 @@ export class AdminMentorSessionsService {
 
   /**
    * Every role: mentorship must be enabled for the course.
-   * Admin / Super Admin have viewMentorship by default; any other role also
-   * needs viewMentorship granted for this exact course.
    */
-  private async assertMentorshipAccess(
-    user: AdminRequester,
-    orgId: number | null,
-    bootcampId: number | null | undefined,
-  ) {
-    const isOrgAdmin = this.isOrgAdmin(user);
-    if (!isOrgAdmin && !bootcampId) {
-      throw new ForbiddenException(
-        'Select a course to view mentorship sessions.',
-      );
-    }
-
+  private async assertMentorshipAccess(bootcampId: number | null | undefined) {
     await this.assertMentorshipEnabled(bootcampId);
-    if (isOrgAdmin) return;
-
-    const allowed = await this.rbacPermissionService.userHasPermissions(
-      Number(user.id),
-      [VIEW_MENTORSHIP_PERMISSION],
-      orgId,
-      bootcampId,
-    );
-    if (!allowed) {
-      throw new ForbiddenException(
-        'You do not have permission to view mentorship for this course.',
-      );
-    }
   }
 
   /* ==========================================================================
@@ -205,7 +171,7 @@ export class AdminMentorSessionsService {
     // multiple bootcamps for admins, so do not let one disabled course block
     // others. Non-admin roles must always select a permitted course.
     if (query.bootcampId || !this.isOrgAdmin(user)) {
-      await this.assertMentorshipAccess(user, orgId, query.bootcampId);
+      await this.assertMentorshipAccess(query.bootcampId);
     }
 
     const conditions: SQL[] = [];
@@ -304,7 +270,7 @@ export class AdminMentorSessionsService {
     }
 
     if (query.bootcampId || !this.isOrgAdmin(user)) {
-      await this.assertMentorshipAccess(user, orgId, query.bootcampId);
+      await this.assertMentorshipAccess(query.bootcampId);
     }
 
     const conditions: SQL[] = [
@@ -788,7 +754,7 @@ export class AdminMentorSessionsService {
 
     if (!row) throw new NotFoundException('Booking not found');
 
-    await this.assertMentorshipAccess(user, orgId, row.bootcampId);
+    await this.assertMentorshipAccess(row.bootcampId);
 
     const now = new Date();
     const [attendanceByBooking, recordings, intervals, meetingEvents] =
