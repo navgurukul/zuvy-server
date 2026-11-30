@@ -1550,7 +1550,6 @@ export class MentorSlotService {
     actorUserId?: number,
   ) {
     await this.syncZoomLicenseState();
-    const config = await this.mentorshipConfig.get();
 
     if (!reason || reason.length < REASON_MIN_LENGTH) {
       throw new BadRequestException(
@@ -1604,6 +1603,7 @@ export class MentorSlotService {
     } = {},
   ) {
     await this.syncZoomLicenseState();
+    const config = await this.mentorshipConfig.get();
 
     // Captured inside the transaction so the external Zoom/Google calls can
     // run strictly AFTER the DB transaction has durably committed — doing
@@ -1671,26 +1671,28 @@ export class MentorSlotService {
 
       // Students and mentors can't cancel while a reschedule request waits
       // for the mentor, nor inside the notice period (Ops can, at any time).
-      if (booking.rescheduleStatus === 'pending') {
-        throw new MentorshipError(
-          'RESCHEDULE_PENDING',
-          cancelledBy === 'mentor'
-            ? 'The student has asked to reschedule this session. Accept or decline the request before cancelling.'
-            : "You've asked to reschedule this session. Wait for your mentor's reply before cancelling.",
-        );
-      }
-      const [sessionSlot] = await trx
-        .select({ start: zuvyMentorSlotAvailability.slotStartDateTime })
-        .from(zuvyMentorSlotAvailability)
-        .where(eq(zuvyMentorSlotAvailability.id, booking.slotAvailabilityId))
-        .limit(1);
-      if (sessionSlot) {
-        assertCanChangeSession(
-          cancelledBy,
-          new Date(sessionSlot.start),
-          new Date(),
-          config,
-        );
+      if (cancelledBy !== 'admin') {
+        if (booking.rescheduleStatus === 'pending') {
+          throw new MentorshipError(
+            'RESCHEDULE_PENDING',
+            cancelledBy === 'mentor'
+              ? 'The student has asked to reschedule this session. Accept or decline the request before cancelling.'
+              : "You've asked to reschedule this session. Wait for your mentor's reply before cancelling.",
+          );
+        }
+        const [sessionSlot] = await trx
+          .select({ start: zuvyMentorSlotAvailability.slotStartDateTime })
+          .from(zuvyMentorSlotAvailability)
+          .where(eq(zuvyMentorSlotAvailability.id, booking.slotAvailabilityId))
+          .limit(1);
+        if (sessionSlot) {
+          assertCanChangeSession(
+            cancelledBy,
+            new Date(sessionSlot.start),
+            new Date(),
+            config,
+          );
+        }
       }
 
       // A seat a pending request held on another slot is given back.

@@ -18,8 +18,12 @@ const norm = (v?: string | null) => (v || '').trim().toLowerCase();
 
 /**
  * Who a Zoom participant is in a mentor booking.
- * - mentor: email matches the mentor, or they are the meeting host
- *   (only the mentor gets the host start link).
+ * - mentor: email matches the mentor, or they are the meeting host. The
+ *   mentor opens the start link, which signs them in as the pooled licence
+ *   account, so their email won't match; the host check is what finds them.
+ *   This relies on only the mentor ever getting the start link
+ *   (getMentorJoinLink): admin responses give the join link only, never
+ *   zoomStartUrl, or an admin opening it would count as the mentor.
  * - student: email matches the student; if Zoom sends no email
  *   (guest not signed in), the display name must match the student's name.
  * - anyone else (an admin, a guest): null, never counted.

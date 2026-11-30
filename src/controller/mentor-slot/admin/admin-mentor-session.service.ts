@@ -6,12 +6,14 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, eq, gte, lte, ne, sql } from 'drizzle-orm';
+import { SQL, and, asc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import { db } from '../../../db';
 import {
   users,
+  zuvyBatchEnrollments,
+  zuvyBatches,
   zuvyBootcamps,
   zuvyBootcampType,
   zuvyMentorSlotAvailability,
@@ -88,6 +90,39 @@ const formatSessionTime = (start: Date, end: Date) => {
 
 export type LivePhase = 'starting_soon' | 'in_progress' | 'ended';
 
+/**
+ * Join status of a live session, worked out from the server clock.
+ * `waiting` is the first 5 minutes after start with someone not joined yet:
+ * shown, but not counted as needing attention.
+ */
+export type LiveJoinStatus =
+  | 'mentor_not_joined'
+  | 'student_not_joined'
+  | 'no_one_joined'
+  | 'waiting'
+  | 'in_progress'
+  | 'starting_soon'
+  | 'ended';
+
+/** Live panel order (design): problems first, ended last. */
+export const LIVE_JOIN_STATUS_ORDER: LiveJoinStatus[] = [
+  'mentor_not_joined',
+  'student_not_joined',
+  'no_one_joined',
+  'waiting',
+  'in_progress',
+  'starting_soon',
+  'ended',
+];
+
+/**
+ * True when the session's course (booking course, or the mentor profile's for
+ * older bookings) has mentorship turned on. Bookings of courses where it was
+ * turned off later are left out of the admin Mentorship pages.
+ */
+const mentorshipCourse = (courseId: SQL) =>
+  sql`${courseId} IN (SELECT ${zuvyBootcampType.bootcampId} FROM ${zuvyBootcampType} WHERE ${zuvyBootcampType.mentorshipEnabled} = true)`;
+
 export interface RequestUser {
   id: number | string;
   roles?: string[];
@@ -135,6 +170,18 @@ export class AdminMentorSessionService {
       number | null
     >`COALESCE(${zuvyMentorSlotBooking.bootcampId}, ${zuvyMentorSlotManagement.bootcampId})`;
 
+    // The student's batch in this course (latest enrollment if several),
+    // for the O2 card's "Course · Batch · Time" line.
+    const batchName = sql<string | null>`(
+      SELECT ${zuvyBatches.name}
+      FROM ${zuvyBatchEnrollments}
+      JOIN ${zuvyBatches} ON ${zuvyBatches.id} = ${zuvyBatchEnrollments.batchId}
+      WHERE ${zuvyBatchEnrollments.userId} = ${zuvyMentorSlotBooking.studentUserId}
+        AND ${zuvyBatchEnrollments.bootcampId} = ${courseId}
+      ORDER BY ${zuvyBatchEnrollments.id} DESC
+      LIMIT 1
+    )`;
+
     const conditions = [
       eq(zuvyMentorSlotBooking.organizationId, orgId),
       ne(zuvyMentorSlotBooking.status, 'cancelled'),
@@ -143,6 +190,7 @@ export class AdminMentorSessionService {
       lte(zuvyMentorSlotAvailability.slotStartDateTime, windowStartsBy),
       // now <= end + 15 min  <=>  end >= now - 15 min
       gte(zuvyMentorSlotAvailability.slotEndDateTime, windowEndsAfter),
+      mentorshipCourse(courseId),
     ];
     if (bootcampId) {
       conditions.push(sql`${courseId} = ${bootcampId}`);
@@ -153,12 +201,12 @@ export class AdminMentorSessionService {
         bookingId: zuvyMentorSlotBooking.id,
         bootcampId: courseId,
         bootcampName: zuvyBootcamps.name,
+        batchName,
         slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
         slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
         topic: zuvyMentorSlotAvailability.topic,
         lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
         meetingLink: zuvyMentorSlotBooking.meetingLink,
-        zoomStartUrl: zuvyMentorSlotBooking.zoomStartUrl,
         mentorJoinedAt: zuvyMentorSlotBooking.mentorJoinedAt,
         studentJoinedAt: zuvyMentorSlotBooking.studentJoinedAt,
         mentorId: zuvyMentorSlotBooking.mentorUserId,
@@ -198,8 +246,10 @@ export class AdminMentorSessionService {
       .map((r) => this.toLiveSession(r, now))
       .sort(
         (a, b) =>
-          Number(b.needsAttention) - Number(a.needsAttention) ||
-          new Date(a.slotStart).getTime() - new Date(b.slotStart).getTime(),
+          LIVE_JOIN_STATUS_ORDER.indexOf(a.joinStatus) -
+            LIVE_JOIN_STATUS_ORDER.indexOf(b.joinStatus) ||
+          new Date(a.slotStart).getTime() - new Date(b.slotStart).getTime() ||
+          a.bookingId - b.bookingId,
       );
 
     const needsAttentionCount = sessions.filter((s) => s.needsAttention).length;
@@ -281,13 +331,16 @@ export class AdminMentorSessionService {
       : courses;
 
     // Older bookings have no bootcamp_id; use the mentor profile's course.
-    const courseId = sql`COALESCE(${zuvyMentorSlotBooking.bootcampId}, ${zuvyMentorSlotManagement.bootcampId})`;
+    const courseId = sql<
+      number | null
+    >`COALESCE(${zuvyMentorSlotBooking.bootcampId}, ${zuvyMentorSlotManagement.bootcampId})`;
     const conditions = [
       eq(zuvyMentorSlotBooking.organizationId, orgId),
       ne(zuvyMentorSlotBooking.status, 'cancelled'),
       ne(zuvyMentorSlotBooking.sessionLifecycleState, 'CANCELLED'),
       gte(zuvyMentorSlotAvailability.slotStartDateTime, rangeStart),
       lte(zuvyMentorSlotAvailability.slotStartDateTime, rangeEnd),
+      mentorshipCourse(courseId),
     ];
     if (selectedBootcampId) {
       conditions.push(sql`${courseId} = ${selectedBootcampId}`);
@@ -374,10 +427,10 @@ export class AdminMentorSessionService {
   ) {
     this.assertIsAdmin(user, 'cancel mentor sessions');
 
-    const rawReason = typeof input === 'string' ? input : input.reason;
+    const rawReason = typeof input === 'string' ? input : input?.reason;
     const cancellationCategory =
-      typeof input === 'string' ? 'Other' : input.cancellationCategory;
-    const askedBy = typeof input === 'string' ? 'ops' : input.askedBy;
+      typeof input === 'string' ? 'Other' : input?.cancellationCategory;
+    const askedBy = typeof input === 'string' ? 'ops' : input?.askedBy;
     const reason = (rawReason ?? '').trim();
     if (reason.length < ADMIN_CANCEL_REASON_MIN_LENGTH) {
       throw new BadRequestException(
@@ -451,12 +504,14 @@ export class AdminMentorSessionService {
     const slotStart = new Date(session.slotStart);
     const slotEnd = new Date(session.slotEnd);
     const sessionTime = formatSessionTime(slotStart, slotEnd);
+    // Under 24h (or live) nobody else could realistically book it: close it.
+    const closeSlot =
+      slotStart.getTime() - Date.now() < ADMIN_CANCEL_SHORT_NOTICE_MS;
 
     await this.mentorSlotService.applyCancellation(bookingId, reason, 'admin', {
       cancellationCategory,
       cancellationAskedBy: askedBy,
-      closeSlot:
-        slotStart.getTime() - Date.now() < ADMIN_CANCEL_SHORT_NOTICE_MS,
+      closeSlot,
       // Admins may cancel a live session; assertCancellableAt below still
       // rejects one that has ended or been completed.
       allowStarted: true,
@@ -493,7 +548,9 @@ export class AdminMentorSessionService {
       session.mentorName,
       sessionTime,
       reason,
-      'The slot is free again.',
+      closeSlot
+        ? 'The slot has been closed, so no one else can book it.'
+        : 'The slot is open again for other students to book.',
     );
 
     return {
@@ -575,20 +632,31 @@ export class AdminMentorSessionService {
       if (!studentJoined) notJoined.push('student');
     }
 
+    let joinStatus: LiveJoinStatus;
+    if (phase !== 'in_progress') joinStatus = phase;
+    else if (mentorJoined && studentJoined) joinStatus = 'in_progress';
+    else if (!attentionWindowOpen) joinStatus = 'waiting';
+    else if (!mentorJoined && !studentJoined) joinStatus = 'no_one_joined';
+    else joinStatus = mentorJoined ? 'student_not_joined' : 'mentor_not_joined';
+
     return {
       bookingId: r.bookingId,
       bootcampId: r.bootcampId ?? null,
       bootcampName: r.bootcampName ?? null,
+      batchName: r.batchName ?? null,
       topic: r.topic ?? null,
       slotStart: new Date(r.slotStart).toISOString(),
       slotEnd: new Date(r.slotEnd).toISOString(),
       phase,
+      joinStatus,
+      // Minutes since start (server clock); null before start. For a person
+      // in notJoined this is how late they are.
+      minutesSinceStart: t >= start ? Math.floor((t - start) / MINUTE) : null,
       lifecycleState: r.lifecycleState,
+      // Participant link only. Admins join with their own name; the host
+      // (start) link is never returned, so an admin is never taken for the
+      // mentor.
       meetingLink: r.meetingLink ?? null,
-      // Host (start) link: opens the meeting as host without the student
-      // sign-in check. Admin-only; never send it to students
-      // (see withoutHostZoomFields). Null for Google Meet bookings.
-      hostMeetingLink: r.zoomStartUrl ?? null,
       mentor: {
         id: r.mentorId?.toString(),
         name: r.mentorName ?? null,
