@@ -25,6 +25,9 @@ import { AdminMentorSessionsService } from './admin-md/admin-mentor-sessions-md.
 import { AdminMentorSessionController } from './admin/admin-mentor-session.controller';
 import { AdminMentorSessionExportService } from './admin/admin-mentor-session-export.service';
 import { AdminMentorSessionService } from './admin/admin-mentor-session.service';
+import { MentorshipConfigService } from './mentorship-rules/mentorship-config.service';
+import { CreditService } from './mentorship-rules/credit.service';
+import { MentorSkillsService } from './skills/mentor-skills.service';
 
 @Module({
   imports: [
@@ -55,10 +58,18 @@ import { AdminMentorSessionService } from './admin/admin-mentor-session.service'
     MentorAttendanceJob,
     MentorPublicService,
     SessionService,
+    MentorshipConfigService,
+    CreditService,
+    MentorSkillsService,
     AdminMentorSessionsService,
     AdminMentorSessionService,
     AdminMentorSessionExportService,
   ],
-  exports: [MentorSlotService],
+  exports: [
+    MentorSlotService,
+    MentorshipConfigService,
+    CreditService,
+    MentorSkillsService,
+  ],
 })
 export class MentorSlotModule {}
