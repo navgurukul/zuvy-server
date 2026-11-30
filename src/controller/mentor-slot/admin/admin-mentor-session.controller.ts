@@ -182,4 +182,48 @@ export class AdminMentorSessionController {
     const user = Array.isArray(req.user) ? req.user[0] : req.user;
     return this.service.cancelSession(user, bookingId, dto);
   }
+
+  @Post('courses/:bootcampId/:bookingId/cancel')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Cancel a mentor session in the selected course (credit is returned; student and mentor are notified)',
+  })
+  @ApiParam({ name: 'bootcampId', type: Number, description: 'Course ID' })
+  @ApiParam({ name: 'bookingId', type: Number, description: 'Booking ID' })
+  @ApiResponse({ status: 200, description: 'Session cancelled' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Missing/invalid cancellation details, note under 10 characters, session already ended, or already cancelled',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Not an admin, booking in another organisation, or mentorship off for the course',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Course or booking not found in this organisation',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Session was rescheduled while cancelling; reload and retry',
+  })
+  @UsePipes(
+    new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      forbidNonWhitelisted: true,
+    }),
+  )
+  async cancelCourseMentorSession(
+    @Req() req,
+    @Param('bootcampId', ParseIntPipe) bootcampId: number,
+    @Param('bookingId', ParseIntPipe) bookingId: number,
+    @Body() dto: AdminCancelSessionDto,
+  ) {
+    const user = Array.isArray(req.user) ? req.user[0] : req.user;
+    return this.service.cancelSession(user, bookingId, dto, bootcampId);
+  }
 }
