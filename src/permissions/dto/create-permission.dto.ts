@@ -228,16 +228,6 @@ export class AssignPermissionsToRoleDto {
   roleId: number;
 
   @ApiProperty({
-    description:
-      'Course (bootcamp) ID. Required for course-scoped resources (Mentorship); ignored for all other resources.',
-    example: 34,
-    required: false,
-  })
-  @IsNumber()
-  @IsOptional()
-  bootcampId?: number;
-
-  @ApiProperty({
     description: 'Resource ID to assign the permissions to',
     example: { 1: true, 2: false },
   })
@@ -245,7 +235,10 @@ export class AssignPermissionsToRoleDto {
   @Transform(({ value }) => {
     // ensure keys are numbers and values are booleans
     return Object.fromEntries(
-      Object.entries(value).map(([key, val]) => [Number(key), Boolean(val)]),
+      Object.entries(value).map(([key, val]) => [
+        Number(key),
+        val === true || val === 'true',
+      ]),
     );
   })
   permissions: Record<number, boolean>;
