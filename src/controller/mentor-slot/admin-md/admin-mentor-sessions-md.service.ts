@@ -595,7 +595,7 @@ export class AdminMentorSessionsService {
         scheduledSessions: sql<number>`COUNT(*) FILTER (WHERE ${booking.sessionLifecycleState} = 'SCHEDULED' AND ${notCancelled})`,
         studentNoShows: sql<number>`COUNT(*) FILTER (WHERE ${studentNoShow})`,
         mentorNoShows: sql<number>`COUNT(*) FILTER (WHERE ${mentorNoShow})`,
-        viewMentorship: sql<boolean>`COALESCE(BOOL_OR(${zuvyBootcampType.mentorshipEnabled}), false)`,
+        viewMentorship: sql<boolean>`COALESCE(BOOL_OR(${zuvyBootcampType.viewMentorship}), false)`,
         // AVG ignores NULL ratings.
         averageMentorRating: sql<
           string | null
