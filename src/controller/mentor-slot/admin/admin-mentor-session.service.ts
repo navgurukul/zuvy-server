@@ -317,10 +317,10 @@ export class AdminMentorSessionService {
   ) {
     this.assertIsAdmin(user, 'cancel mentor sessions');
 
-    const rawReason = typeof input === 'string' ? input : input.reason;
+    const rawReason = typeof input === 'string' ? input : input?.reason;
     const cancellationCategory =
-      typeof input === 'string' ? 'Other' : input.cancellationCategory;
-    const askedBy = typeof input === 'string' ? 'ops' : input.askedBy;
+      typeof input === 'string' ? 'Other' : input?.cancellationCategory;
+    const askedBy = typeof input === 'string' ? 'ops' : input?.askedBy;
     const reason = (rawReason ?? '').trim();
     if (reason.length < ADMIN_CANCEL_REASON_MIN_LENGTH) {
       throw new BadRequestException(

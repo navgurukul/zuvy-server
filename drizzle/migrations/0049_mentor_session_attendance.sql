@@ -50,4 +50,23 @@ BEGIN
   END IF;
 END $$;
 
- 
+ -- Fresh databases (and ones that never ran an earlier version) have neither
+-- table: create it. 0047 used to do this and was folded in here, so it runs
+-- after the rename and never strands rows under the old name.
+CREATE TABLE IF NOT EXISTS "zuvy_mentor_session_attendance" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "mentor_booking_id" integer NOT NULL
+    REFERENCES "zuvy_mentor_slot_booking" ("id") ON DELETE CASCADE,
+  "status" varchar(20) DEFAULT 'PENDING' NOT NULL,
+  "outcome" varchar(30),
+  "mentor_attended_seconds" integer,
+  "student_attended_seconds" integer,
+  "credit_refunded" boolean DEFAULT false NOT NULL,
+  "attempts" integer DEFAULT 0 NOT NULL,
+  "last_error" text,
+  "checked_at" timestamp with time zone,
+  "created_at" timestamp with time zone DEFAULT now(),
+  "updated_at" timestamp with time zone DEFAULT now(),
+  -- Also serves as the index the credit recount uses to look up a booking.
+  CONSTRAINT "uniq_mentor_session_attendance_booking" UNIQUE ("mentor_booking_id")
+);

@@ -27,6 +27,11 @@ import {
 export const PARTICIPANT_JOINED_EVENT = 'meeting.participant_joined';
 export const PARTICIPANT_LEFT_EVENT = 'meeting.participant_left';
 
+// drizzle's inferred types for this table leave out its timestamp columns
+// (as for the other tables here), so joined_at / left_at writes need a cast.
+type IntervalRow = typeof zuvyMentorSessionAttendanceIntervals.$inferInsert;
+type IntervalInsert = Partial<IntervalRow>;
+
 const mentorUser = alias(users, 'mentor_user');
 const studentUser = alias(users, 'student_user');
 
@@ -98,20 +103,6 @@ export class MentorParticipantAttendanceService {
       );
     }
 
-    const identity = {
-      participantRole: role,
-      userId:
-        role === 'MENTOR'
-          ? booking.mentorUserId
-          : role === 'STUDENT'
-            ? booking.studentUserId
-            : null,
-      zoomParticipantUserId:
-        participant.participant_user_id || participant.id || null,
-      participantEmail: participant.email || null,
-      participantName: participant.user_name || null,
-    };
-
     const sameParticipant = and(
       eq(zuvyMentorSessionAttendanceIntervals.bookingId, booking.id),
       eq(
@@ -141,7 +132,7 @@ export class MentorParticipantAttendanceService {
       if (orphanLeave) {
         await db
           .update(zuvyMentorSessionAttendanceIntervals)
-          .set({ joinedAt, updatedAt: new Date() } as any)
+          .set({ joinedAt } as IntervalInsert)
           .where(eq(zuvyMentorSessionAttendanceIntervals.id, orphanLeave.id));
         return 'PROCESSED';
       }
@@ -150,12 +141,10 @@ export class MentorParticipantAttendanceService {
         .insert(zuvyMentorSessionAttendanceIntervals)
         .values({
           bookingId: booking.id,
-          zoomMeetingId: meetingId,
-          zoomMeetingUuid: meetingUuid,
+          participantRole: role,
           zoomParticipantKey: participantKey,
           joinedAt,
-          ...identity,
-        } as any)
+        } as IntervalRow)
         .onConflictDoNothing();
       return 'PROCESSED';
     }
@@ -163,7 +152,6 @@ export class MentorParticipantAttendanceService {
     if (event === PARTICIPANT_LEFT_EVENT) {
       const leftAt = new Date(participant.leave_time);
       if (Number.isNaN(leftAt.getTime())) return 'IGNORED';
-      const leaveReason = participant.leave_reason || null;
 
       const [open] = await db
         .select({ id: zuvyMentorSessionAttendanceIntervals.id })
@@ -182,7 +170,7 @@ export class MentorParticipantAttendanceService {
       if (open) {
         await db
           .update(zuvyMentorSessionAttendanceIntervals)
-          .set({ leftAt, leaveReason, updatedAt: new Date() } as any)
+          .set({ leftAt } as IntervalInsert)
           .where(eq(zuvyMentorSessionAttendanceIntervals.id, open.id));
         return 'PROCESSED';
       }
@@ -202,14 +190,11 @@ export class MentorParticipantAttendanceService {
 
       await db.insert(zuvyMentorSessionAttendanceIntervals).values({
         bookingId: booking.id,
-        zoomMeetingId: meetingId,
-        zoomMeetingUuid: meetingUuid,
+        participantRole: role,
         zoomParticipantKey: participantKey,
         joinedAt: null,
         leftAt,
-        leaveReason,
-        ...identity,
-      } as any);
+      } as IntervalRow);
       return 'PROCESSED';
     }
 

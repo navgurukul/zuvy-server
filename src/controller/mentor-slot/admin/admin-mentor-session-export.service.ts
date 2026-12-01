@@ -13,8 +13,10 @@ import {
   zuvyMentorSlotAvailability,
   zuvyMentorSlotBooking,
   zuvyMentorSlotManagement,
-  zuvyStudentBookingMetrics,
 } from '../../../../drizzle/schema';
+import { CreditService } from '../mentorship-rules/credit.service';
+import { MentorshipConfigService } from '../mentorship-rules/mentorship-config.service';
+import { CreditState } from '../mentorship-rules/mentorship-rules';
 import {
   ATTENTION_AFTER_START_MIN,
   AdminMentorSessionService,
@@ -23,8 +25,6 @@ import {
 import { ExportSessionsQueryDto } from './dto/export-sessions.dto';
 import { SessionListTab, SessionsListQueryDto } from './dto/sessions-list.dto';
 
-/** Sessions a student gets per quota window (same rule as MentorSlotService). */
-export const MENTORSHIP_SESSION_QUOTA = 3;
 /** Longest date range one export may cover. */
 export const EXPORT_MAX_RANGE_DAYS = 366;
 const DEFAULT_RANGE_DAYS = 30;
@@ -263,7 +263,25 @@ export function tabConditions(now: Date): Record<SessionListTab, SQL> {
 export class AdminMentorSessionExportService {
   private readonly logger = new Logger(AdminMentorSessionExportService.name);
 
-  constructor(private readonly adminService: AdminMentorSessionService) {}
+  constructor(
+    private readonly adminService: AdminMentorSessionService,
+    private readonly creditService: CreditService,
+    private readonly mentorshipConfig: MentorshipConfigService,
+  ) {}
+
+  /**
+   * Each student's credits now, worked out from their bookings with the
+   * current rules (same as the student's own view). One query for all rows.
+   */
+  private async creditsFor(
+    studentIds: Array<bigint | number | string | null>,
+    now: Date,
+  ): Promise<Map<string, CreditState>> {
+    const ids = studentIds.filter((id) => id !== null && id !== undefined);
+    if (!ids.length) return new Map();
+    const config = await this.mentorshipConfig.get();
+    return this.creditService.getStates(ids, config, db, now);
+  }
 
   /**
    * Every matching session (not paginated) as JSON, one object per row of the
@@ -283,8 +301,7 @@ export class AdminMentorSessionExportService {
           mentorEmail: ctx.mentorUser.email,
           studentName: ctx.studentUser.name,
           studentEmail: ctx.studentUser.email,
-          quotaUsed: zuvyStudentBookingMetrics.quotaUsed,
-          quotaResetDate: zuvyStudentBookingMetrics.quotaResetDate,
+          studentId: zuvyMentorSlotBooking.studentUserId,
           slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
           slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
           status: zuvyMentorSlotBooking.status,
@@ -311,18 +328,17 @@ export class AdminMentorSessionExportService {
     );
 
     const outcomes = await this.outcomesFor(rows.map((r) => r.bookingId));
+    const credits = await this.creditsFor(
+      rows.map((r) => r.studentId),
+      now,
+    );
 
     const sessions = rows.map((r) => {
       const slotStart = new Date(r.slotStart);
       const slotEnd = new Date(r.slotEnd);
       const cancelled =
         r.status === 'cancelled' || r.lifecycleState === 'CANCELLED';
-
-      const quotaExpired =
-        r.quotaResetDate !== null && now >= new Date(r.quotaResetDate);
-      const creditsUsed = quotaExpired
-        ? 0
-        : Math.min(r.quotaUsed ?? 0, MENTORSHIP_SESSION_QUOTA);
+      const credit = credits.get(String(r.studentId));
 
       return {
         bookingId: r.bookingId,
@@ -332,8 +348,8 @@ export class AdminMentorSessionExportService {
         mentorEmail: r.mentorEmail ?? null,
         studentName: r.studentName ?? null,
         studentEmail: r.studentEmail ?? null,
-        creditsUsed,
-        creditsLeft: MENTORSHIP_SESSION_QUOTA - creditsUsed,
+        creditsUsed: credit?.creditsUsed ?? null,
+        creditsLeft: credit?.creditsLeft ?? null,
         sessionDate: istDate(slotStart),
         start: istTime(slotStart),
         end: istTime(slotEnd),
@@ -473,8 +489,6 @@ export class AdminMentorSessionExportService {
           studentEmail: ctx.studentUser.email,
           mentorJoinedAt: zuvyMentorSlotBooking.mentorJoinedAt,
           studentJoinedAt: zuvyMentorSlotBooking.studentJoinedAt,
-          quotaUsed: zuvyStudentBookingMetrics.quotaUsed,
-          quotaResetDate: zuvyStudentBookingMetrics.quotaResetDate,
           mentorRating: zuvyMentorSlotBooking.mentorRating,
           studentRating: zuvyMentorSlotBooking.studentRating,
           recordingUrl: latestRecordingUrlSql,
@@ -495,18 +509,17 @@ export class AdminMentorSessionExportService {
       .offset(offset);
 
     const outcomes = await this.outcomesFor(rows.map((r) => r.bookingId));
+    const credits = await this.creditsFor(
+      rows.map((r) => r.studentId),
+      now,
+    );
 
     const sessions = rows.map((r) => {
       const slotStart = new Date(r.slotStart);
       const slotEnd = new Date(r.slotEnd);
       const cancelled =
         r.bookingStatus === 'cancelled' || r.lifecycleState === 'CANCELLED';
-
-      const quotaExpired =
-        r.quotaResetDate !== null && now >= new Date(r.quotaResetDate);
-      const creditsUsed = quotaExpired
-        ? 0
-        : Math.min(r.quotaUsed ?? 0, MENTORSHIP_SESSION_QUOTA);
+      const credit = credits.get(String(r.studentId));
 
       const state = cancelled
         ? { status: 'cancelled', attendance: null, canCancel: false }
@@ -557,10 +570,14 @@ export class AdminMentorSessionExportService {
         cancellationAskedBy: r.cancellationAskedBy ?? null,
         cancellationCategory: r.cancellationCategory ?? null,
         cancellationReason: r.cancellationReason ?? null,
-        credits: {
-          left: MENTORSHIP_SESSION_QUOTA - creditsUsed,
-          total: MENTORSHIP_SESSION_QUOTA,
-        },
+        credits: credit
+          ? {
+              left: credit.creditsLeft,
+              total: credit.creditsAssigned,
+              used: credit.creditsUsed,
+              nextEligibleDate: credit.nextEligibleDate?.toISOString() ?? null,
+            }
+          : null,
         ratings: {
           studentToMentor: r.studentRating ?? null,
           mentorToStudent: r.mentorRating ?? null,
@@ -740,13 +757,6 @@ export class AdminMentorSessionExportService {
       .leftJoin(
         ctx.studentUser,
         eq(zuvyMentorSlotBooking.studentUserId, ctx.studentUser.id),
-      )
-      .leftJoin(
-        zuvyStudentBookingMetrics,
-        eq(
-          zuvyStudentBookingMetrics.userId,
-          zuvyMentorSlotBooking.studentUserId,
-        ),
       )
       .where(ctx.where);
   }

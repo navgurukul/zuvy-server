@@ -3160,7 +3160,7 @@ export const zuvyMentorSessionAttendanceIntervals= main.table(
 
     joinedAt: timestamp('joined_at', {
       withTimezone: true,
-    }).notNull(),
+    }),
 
     leftAt: timestamp('left_at', {
       withTimezone: true,

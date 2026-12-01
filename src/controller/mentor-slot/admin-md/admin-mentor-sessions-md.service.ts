@@ -1,6 +1,7 @@
 import {
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -34,7 +35,6 @@ import {
   zuvyMentorSlotBooking,
   zuvyMentorSlotManagement,
   zuvyOrganizations,
-  zuvyStudentBookingMetrics,
   zuvyMentorSessionAttendanceIntervals,
   zuvyZoomWebhookEvents,
 } from '../../../../drizzle/schema';
@@ -48,13 +48,11 @@ import {
   LATE_JOIN_THRESHOLD_MINUTES,
   summarizeBookingAttendance,
 } from '../attendance/mentor-session-attendance';
-
-/**
- * Annual mentorship quota per learner. Mirrors the hard-coded limit enforced
- * in MentorSlotService (validateLearnerBookingEligibility / getStudentMetrics).
- * Keep these in sync until the quota is moved to configuration.
- */
-const MENTORSHIP_ANNUAL_SESSION_QUOTA = 3;
+import { CreditService } from '../mentorship-rules/credit.service';
+import { MentorshipConfigService } from '../mentorship-rules/mentorship-config.service';
+import { CreditState } from '../mentorship-rules/mentorship-rules';
+import { RbacService } from '../../../rbac/rbac.service';
+import { VIEW_MENTORSHIP_PERMISSION } from '../../../rbac/utility';
 
 /**
  * Status the recording worker sets once the merged video has been uploaded and
@@ -73,6 +71,14 @@ interface AdminRequester {
 
 @Injectable()
 export class AdminMentorSessionsService {
+  private readonly logger = new Logger(AdminMentorSessionsService.name);
+
+  constructor(
+    private readonly rbacService: RbacService,
+    private readonly creditService: CreditService,
+    private readonly mentorshipConfig: MentorshipConfigService,
+  ) {}
+
   /* ==========================================================================
      ORG ACCESS RESOLUTION
   ========================================================================== */
@@ -146,9 +152,60 @@ export class AdminMentorSessionsService {
 
   /**
    * Every role: mentorship must be enabled for the course.
+   * Admin / Super Admin have viewMentorship by default. Any other role needs
+   * viewMentorship granted for this course (or for the whole organisation),
+   * and must always name the course: without one there is nothing to check
+   * the grant against.
    */
-  private async assertMentorshipAccess(bootcampId: number | null | undefined) {
+  private async assertMentorshipAccess(
+    user: AdminRequester,
+    orgId: number | null,
+    bootcampId: number | null | undefined,
+  ) {
+    const isOrgAdmin = this.isOrgAdmin(user);
+    if (!isOrgAdmin && !bootcampId) {
+      throw new ForbiddenException(
+        'Select a course to view mentorship sessions.',
+      );
+    }
+
     await this.assertMentorshipEnabled(bootcampId);
+    if (isOrgAdmin) return;
+
+    if (!(await this.hasViewMentorship(user, orgId, bootcampId))) {
+      throw new ForbiddenException(
+        'You do not have permission to view mentorship for this course.',
+      );
+    }
+  }
+
+  /**
+   * Whether the requester's roles in this org grant viewMentorship for the
+   * course. Permission names are "<action><resource key>", so the grant is
+   * the 'view' permission of the Mentorship resource; org-level grants and
+   * grants for this course both count. Any lookup failure denies.
+   */
+  private async hasViewMentorship(
+    user: AdminRequester,
+    orgId: number | null,
+    bootcampId: number,
+  ): Promise<boolean> {
+    const roles = Array.isArray(user?.roles) ? user.roles : [];
+    if (!roles.length || orgId === null) return false;
+    try {
+      const result = await this.rbacService.getAllPermissions(
+        roles,
+        [VIEW_MENTORSHIP_PERMISSION],
+        orgId,
+        bootcampId,
+      );
+      return result?.permissions?.[VIEW_MENTORSHIP_PERMISSION] === true;
+    } catch (error) {
+      this.logger.warn(
+        `viewMentorship check failed for user ${user.id} (org ${orgId}, course ${bootcampId}): ${(error as Error)?.message}`,
+      );
+      return false;
+    }
   }
 
   /* ==========================================================================
@@ -171,7 +228,7 @@ export class AdminMentorSessionsService {
     // multiple bootcamps for admins, so do not let one disabled course block
     // others. Non-admin roles must always select a permitted course.
     if (query.bootcampId || !this.isOrgAdmin(user)) {
-      await this.assertMentorshipAccess(query.bootcampId);
+      await this.assertMentorshipAccess(user, orgId, query.bootcampId);
     }
 
     const conditions: SQL[] = [];
@@ -270,7 +327,7 @@ export class AdminMentorSessionsService {
     }
 
     if (query.bootcampId || !this.isOrgAdmin(user)) {
-      await this.assertMentorshipAccess(query.bootcampId);
+      await this.assertMentorshipAccess(user, orgId, query.bootcampId);
     }
 
     const conditions: SQL[] = [
@@ -425,9 +482,6 @@ export class AdminMentorSessionsService {
         studentRating: zuvyMentorSlotBooking.studentRating,
         mentorFeedback: zuvyMentorSlotBooking.mentorFeedback,
         studentFeedback: zuvyMentorSlotBooking.studentFeedback,
-        quotaUsed: zuvyStudentBookingMetrics.quotaUsed,
-        quotaResetDate: zuvyStudentBookingMetrics.quotaResetDate,
-        cooldownEndDate: zuvyStudentBookingMetrics.cooldownEndDate,
         // Internal only — used to derive participant attendance.
         isZoomMeet: zuvyMentorSlotBooking.isZoomMeet,
         zoomMeetingId: zuvyMentorSlotBooking.zoomMeetingId,
@@ -470,13 +524,6 @@ export class AdminMentorSessionsService {
         mentorUser,
         eq(mentorUser.id, zuvyMentorSlotBooking.mentorUserId),
       )
-      .leftJoin(
-        zuvyStudentBookingMetrics,
-        eq(
-          zuvyStudentBookingMetrics.userId,
-          zuvyMentorSlotBooking.studentUserId,
-        ),
-      )
       .where(where)
       .orderBy(
         desc(zuvyMentorSlotAvailability.slotStartDateTime),
@@ -495,14 +542,21 @@ export class AdminMentorSessionsService {
 
     const now = new Date();
 
-    const [recordingsByBooking, attendanceByBooking] = await Promise.all([
-      this.getRecordingsForBookings(rows.map((row) => row.bookingId)),
-      this.getParticipantAttendanceForBookings(rows, now),
-    ]);
+    const [recordingsByBooking, attendanceByBooking, creditsByStudent] =
+      await Promise.all([
+        this.getRecordingsForBookings(rows.map((row) => row.bookingId)),
+        this.getParticipantAttendanceForBookings(rows, now),
+        this.getCreditsForStudents(
+          rows.map((row) => row.studentId),
+          now,
+        ),
+      ]);
 
     const data = rows.map((row) => {
       const recording = recordingsByBooking.get(row.bookingId);
-      const credits = this.deriveCredits(row, now);
+      const credits = this.toCreditFields(
+        creditsByStudent.get(String(row.studentId)),
+      );
 
       return {
         bookingId: row.bookingId,
@@ -691,9 +745,6 @@ export class AdminMentorSessionsService {
         studentRating: zuvyMentorSlotBooking.studentRating,
         mentorFeedback: zuvyMentorSlotBooking.mentorFeedback,
         studentFeedback: zuvyMentorSlotBooking.studentFeedback,
-        quotaUsed: zuvyStudentBookingMetrics.quotaUsed,
-        quotaResetDate: zuvyStudentBookingMetrics.quotaResetDate,
-        cooldownEndDate: zuvyStudentBookingMetrics.cooldownEndDate,
         isZoomMeet: zuvyMentorSlotBooking.isZoomMeet,
         zoomMeetingId: zuvyMentorSlotBooking.zoomMeetingId,
       })
@@ -735,13 +786,6 @@ export class AdminMentorSessionsService {
         mentorUser,
         eq(mentorUser.id, zuvyMentorSlotBooking.mentorUserId),
       )
-      .leftJoin(
-        zuvyStudentBookingMetrics,
-        eq(
-          zuvyStudentBookingMetrics.userId,
-          zuvyMentorSlotBooking.studentUserId,
-        ),
-      )
       .where(
         and(
           eq(zuvyMentorSlotBooking.id, bookingId),
@@ -754,66 +798,71 @@ export class AdminMentorSessionsService {
 
     if (!row) throw new NotFoundException('Booking not found');
 
-    await this.assertMentorshipAccess(row.bootcampId);
+    await this.assertMentorshipAccess(user, orgId, row.bootcampId);
 
     const now = new Date();
-    const [attendanceByBooking, recordings, intervals, meetingEvents] =
-      await Promise.all([
-        this.getParticipantAttendanceForBookings([row], now),
-        db
-          .select({
-            id: zuvyMentorSessionRecordings.id,
-            zoomMeetingId: zuvyMentorSessionRecordings.zoomMeetingId,
-            zoomMeetingUuid: zuvyMentorSessionRecordings.zoomMeetingUuid,
-            zoomRecordingId: zuvyMentorSessionRecordings.zoomRecordingId,
-            status: zuvyMentorSessionRecordings.status,
-            driveLink: zuvyMentorSessionRecordings.driveLink,
-            recordingStart: zuvyMentorSessionRecordings.recordingStart,
-            recordingEnd: zuvyMentorSessionRecordings.recordingEnd,
-            isFinalMerged: zuvyMentorSessionRecordings.isFinalMerged,
-            segmentsCount: zuvyMentorSessionRecordings.segmentsCount,
-            createdAt: zuvyMentorSessionRecordings.createdAt,
-            updatedAt: zuvyMentorSessionRecordings.updatedAt,
-          })
-          .from(zuvyMentorSessionRecordings)
-          .where(eq(zuvyMentorSessionRecordings.mentorBookingId, bookingId))
-          .orderBy(desc(zuvyMentorSessionRecordings.createdAt)),
-        db
-          .select({
-            participantRole:
-              zuvyMentorSessionAttendanceIntervals.participantRole,
-            joinedAt: zuvyMentorSessionAttendanceIntervals.joinedAt,
-            leftAt: zuvyMentorSessionAttendanceIntervals.leftAt,
-          })
-          .from(zuvyMentorSessionAttendanceIntervals)
-          .where(
-            and(
-              eq(zuvyMentorSessionAttendanceIntervals.bookingId, bookingId),
-              inArray(zuvyMentorSessionAttendanceIntervals.participantRole, [
-                'STUDENT',
-                'MENTOR',
-              ]),
-            ),
+    const [
+      attendanceByBooking,
+      recordings,
+      intervals,
+      meetingEvents,
+      creditsByStudent,
+    ] = await Promise.all([
+      this.getParticipantAttendanceForBookings([row], now),
+      db
+        .select({
+          id: zuvyMentorSessionRecordings.id,
+          zoomMeetingId: zuvyMentorSessionRecordings.zoomMeetingId,
+          zoomMeetingUuid: zuvyMentorSessionRecordings.zoomMeetingUuid,
+          zoomRecordingId: zuvyMentorSessionRecordings.zoomRecordingId,
+          status: zuvyMentorSessionRecordings.status,
+          driveLink: zuvyMentorSessionRecordings.driveLink,
+          recordingStart: zuvyMentorSessionRecordings.recordingStart,
+          recordingEnd: zuvyMentorSessionRecordings.recordingEnd,
+          isFinalMerged: zuvyMentorSessionRecordings.isFinalMerged,
+          segmentsCount: zuvyMentorSessionRecordings.segmentsCount,
+          createdAt: zuvyMentorSessionRecordings.createdAt,
+          updatedAt: zuvyMentorSessionRecordings.updatedAt,
+        })
+        .from(zuvyMentorSessionRecordings)
+        .where(eq(zuvyMentorSessionRecordings.mentorBookingId, bookingId))
+        .orderBy(desc(zuvyMentorSessionRecordings.createdAt)),
+      db
+        .select({
+          participantRole: zuvyMentorSessionAttendanceIntervals.participantRole,
+          joinedAt: zuvyMentorSessionAttendanceIntervals.joinedAt,
+          leftAt: zuvyMentorSessionAttendanceIntervals.leftAt,
+        })
+        .from(zuvyMentorSessionAttendanceIntervals)
+        .where(
+          and(
+            eq(zuvyMentorSessionAttendanceIntervals.bookingId, bookingId),
+            inArray(zuvyMentorSessionAttendanceIntervals.participantRole, [
+              'STUDENT',
+              'MENTOR',
+            ]),
           ),
-        row.zoomMeetingId
-          ? db
-              .select({
-                eventType: zuvyZoomWebhookEvents.eventType,
-                timestamp: sql<Date>`COALESCE((${zuvyZoomWebhookEvents.payload}->'payload'->'object'->>'start_time')::timestamptz, (${zuvyZoomWebhookEvents.payload}->'payload'->'object'->>'end_time')::timestamptz, ${zuvyZoomWebhookEvents.receivedAt})`,
-              })
-              .from(zuvyZoomWebhookEvents)
-              .where(
-                and(
-                  eq(zuvyZoomWebhookEvents.meetingId, row.zoomMeetingId),
-                  eq(zuvyZoomWebhookEvents.processingStatus, 'PROCESSED'),
-                  inArray(zuvyZoomWebhookEvents.eventType, [
-                    'meeting.started',
-                    'meeting.ended',
-                  ]),
-                ),
-              )
-          : Promise.resolve([]),
-      ]);
+        ),
+      row.zoomMeetingId
+        ? db
+            .select({
+              eventType: zuvyZoomWebhookEvents.eventType,
+              timestamp: sql<Date>`COALESCE((${zuvyZoomWebhookEvents.payload}->'payload'->'object'->>'start_time')::timestamptz, (${zuvyZoomWebhookEvents.payload}->'payload'->'object'->>'end_time')::timestamptz, ${zuvyZoomWebhookEvents.receivedAt})`,
+            })
+            .from(zuvyZoomWebhookEvents)
+            .where(
+              and(
+                eq(zuvyZoomWebhookEvents.meetingId, row.zoomMeetingId),
+                eq(zuvyZoomWebhookEvents.processingStatus, 'PROCESSED'),
+                inArray(zuvyZoomWebhookEvents.eventType, [
+                  'meeting.started',
+                  'meeting.ended',
+                ]),
+              ),
+            )
+        : Promise.resolve([]),
+      this.getCreditsForStudents([row.studentId], now),
+    ]);
 
     const timeline = [
       row.bookedAt && { event: 'BOOKED', timestamp: row.bookedAt },
@@ -831,7 +880,8 @@ export class AdminMentorSessionsService {
         },
       },
       ...intervals.flatMap((interval) => [
-        {
+        // A leave stored before its join arrived has no join time yet.
+        interval.joinedAt && {
           event: `${interval.participantRole}_JOINED`,
           timestamp: interval.joinedAt,
         },
@@ -890,7 +940,7 @@ export class AdminMentorSessionsService {
         ...attendanceByBooking.get(bookingId),
         timeline,
         recordings,
-        ...this.deriveCredits(row, now),
+        ...this.toCreditFields(creditsByStudent.get(String(row.studentId))),
       },
     };
   }
@@ -1097,30 +1147,27 @@ export class AdminMentorSessionsService {
   }
 
   /**
-   * Learner credit snapshot derived from zuvy_student_booking_metrics using the
-   * same rules as MentorSlotService: quota of 3 per window, quota treated as
-   * reset once quotaResetDate has passed, next eligibility = cooldownEndDate.
-   * These are the learner's CURRENT credits, not a per-booking historical value.
+   * Each student's credits now, worked out from their bookings with the
+   * current rules (CreditService — the same numbers the student sees). One
+   * query for all students on the page. These are the learner's CURRENT
+   * credits, not a per-booking historical value.
    */
-  private deriveCredits(
-    row: {
-      quotaUsed: number | null;
-      quotaResetDate: Date | null;
-      cooldownEndDate: Date | null;
-    },
+  private async getCreditsForStudents(
+    studentIds: Array<bigint | number | string | null>,
     now: Date,
-  ) {
-    const quotaWindowExpired =
-      row.quotaResetDate !== null && now >= row.quotaResetDate;
-    const creditsUsed = quotaWindowExpired
-      ? 0
-      : Math.min(row.quotaUsed ?? 0, MENTORSHIP_ANNUAL_SESSION_QUOTA);
+  ): Promise<Map<string, CreditState>> {
+    const ids = studentIds.filter((id) => id !== null && id !== undefined);
+    if (!ids.length) return new Map();
+    const config = await this.mentorshipConfig.get();
+    return this.creditService.getStates(ids, config, db, now);
+  }
 
+  private toCreditFields(credit: CreditState | undefined) {
     return {
-      creditsAssigned: MENTORSHIP_ANNUAL_SESSION_QUOTA,
-      creditsUsed,
-      creditsLeft: Math.max(0, MENTORSHIP_ANNUAL_SESSION_QUOTA - creditsUsed),
-      nextEligibleDate: row.cooldownEndDate ?? null,
+      creditsAssigned: credit?.creditsAssigned ?? null,
+      creditsUsed: credit?.creditsUsed ?? null,
+      creditsLeft: credit?.creditsLeft ?? null,
+      nextEligibleDate: credit?.nextEligibleDate ?? null,
     };
   }
 }
