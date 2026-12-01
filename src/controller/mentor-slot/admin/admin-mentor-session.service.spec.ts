@@ -82,6 +82,67 @@ describe('AdminMentorSessionService', () => {
     ).toBe(false);
   });
 
+  describe('joinStatus', () => {
+    it.each([
+      ['before start', '13:55', null, null, 'starting_soon', null],
+      ['3 min in, nobody yet (waiting)', '14:03', null, null, 'waiting', 3],
+      [
+        '3 min in, student waiting',
+        '14:03',
+        null,
+        STUDENT_JOINED,
+        'waiting',
+        3,
+      ],
+      [
+        '5 min in, mentor missing',
+        '14:05',
+        null,
+        STUDENT_JOINED,
+        'mentor_not_joined',
+        5,
+      ],
+      [
+        '5 min in, student missing',
+        '14:05',
+        MENTOR_JOINED,
+        null,
+        'student_not_joined',
+        5,
+      ],
+      ['5 min in, nobody joined', '14:05', null, null, 'no_one_joined', 5],
+      [
+        'both joined',
+        '14:20',
+        MENTOR_JOINED,
+        STUDENT_JOINED,
+        'in_progress',
+        20,
+      ],
+      ['after end, in the 15-min tail', '15:10', null, null, 'ended', 70],
+    ])('%s', (_label, hhmm, m, s, status, minutes) => {
+      const out = service.toLiveSession(row(m, s), at(hhmm));
+      expect(out.joinStatus).toBe(status);
+      expect(out.minutesSinceStart).toBe(minutes);
+      // Only the three late statuses count as needing attention.
+      expect(out.needsAttention).toBe(
+        ['mentor_not_joined', 'student_not_joined', 'no_one_joined'].includes(
+          status,
+        ),
+      );
+    });
+
+    it('never returns the host (start) link', () => {
+      const out: any = service.toLiveSession(
+        { ...row(null, null), meetingLink: 'join', zoomStartUrl: 'host' },
+        at('14:05'),
+      );
+      expect(out.meetingLink).toBe('join');
+      expect(out.hostMeetingLink).toBeUndefined();
+      expect(JSON.stringify(out)).not.toContain('host');
+    });
+  });
+
   describe('assertCanViewOrg', () => {
     it('lets an org admin view their own org', () => {
       expect(() =>
