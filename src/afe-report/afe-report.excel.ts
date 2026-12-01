@@ -57,7 +57,7 @@ export const COLUMN_SOURCES: Record<string, string> = {
   itp_avg:
     'Feedback form "How much did this tour help you (or your students) gain interest in exploring careers of the future?": A lot = 5, Somewhat = 4, Neutral = 3, Not much = 2, Not at all = 1. Empty if not answered.',
   nps_score:
-    'Feedback form "How likely are you to recommend this Career Tour to others?" (0-10): 9-10 (promoter) = 100, 7-8 (passive) = 0, 0-6 (detractor) = -100. The average of the column is the NPS (% promoters - % detractors). Empty if not answered.',
+    'Feedback form "How likely are you to recommend this Career Tour to others?": the respondent\'s rating from 0 to 10 (9-10 promoter, 7-8 passive, 0-6 detractor). For a classroom it is the rating the teacher gave. Empty if the answer is not a number from 0 to 10. The NPS of the period (% promoters - % detractors, -100 to +100) is under "Overall scores" above.',
   total_watch_time_seconds:
     'Total length of the tour videos the student finished.',
   session_completed_flag:

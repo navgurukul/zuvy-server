@@ -29,7 +29,7 @@ const row: ReportRow = {
   unitType: 'Students',
   csatAvg: 5,
   itpAvg: 4,
-  npsScore: 0,
+  npsScore: 8,
   totalWatchTimeSeconds: 4641,
   sessionCompletedFlag: 1,
   teacherFeedbackText: '',
@@ -97,7 +97,7 @@ describe('buildWorkbook', () => {
     expect(data.getCell(15).value).toBe(4); // student_count
     expect(data.getCell(18).value).toBe(5); // csat_avg
     expect(data.getCell(19).value).toBe(4); // itp_avg
-    expect(data.getCell(20).value).toBe(0); // nps_score
+    expect(data.getCell(20).value).toBe(8); // nps_score: the 0-10 rating
     expect(data.getCell(21).value).toBe(4641);
     expect(data.getCell(22).value).toBe(1);
   });
