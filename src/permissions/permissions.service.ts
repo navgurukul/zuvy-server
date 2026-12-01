@@ -21,10 +21,12 @@ import {
 } from 'drizzle-orm';
 import {
   CreatePermissionDto,
-  AssignPermissionsToRoleDto,
   AssignPermissionsToUserDto,
   AssignUserPermissionDto,
 } from './dto/create-permission.dto';
+// The controller validates the body with this DTO (it has orgId and the
+// course-scoped bootcampId), so the service takes the same type.
+import { AssignPermissionsToRoleDto } from 'src/rbac/dto/permission.dto';
 import {
   users,
   zuvyPermissions,
