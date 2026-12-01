@@ -5,6 +5,7 @@ import {
   XLSX_CONTENT_TYPE,
   periodLabel,
 } from './afe-report.excel';
+import { overallScoresText } from './afe-report.rows';
 
 // nodemailer has no type definitions in this project; only its MIME builder
 // is used (to attach the Excel file), not its transports.
@@ -75,6 +76,7 @@ export function reportEmail(
   const notes = report.notes.length
     ? `<p><b>Notes</b></p><ul>${report.notes.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`
     : '';
+  const scores = n ? `Overall scores: ${overallScoresText(report.rows)}.` : '';
   const html =
     `<p>Hello,</p>` +
     `<p>Attached is the AFE Career Tours report for tours finished <b>${escapeHtml(period)}</b> (India time): <b>${finished}</b>.</p>` +
@@ -82,6 +84,7 @@ export function reportEmail(
       ? `<table style="border-collapse:collapse"><tr><th style="text-align:left;padding-right:12px">Tour</th>` +
         `<th style="text-align:left;padding-right:12px">Language</th><th style="text-align:right">Finished</th></tr>${tableRows}</table>`
       : '') +
+    (scores ? `<p>${escapeHtml(scores)}</p>` : '') +
     notes +
     `<p>${escapeHtml(rowMeaning)} The second sheet of the file explains each column.</p>` +
     `<p>${escapeHtml(schedule)}</p><p>Zuvy</p>`;
@@ -92,6 +95,7 @@ export function reportEmail(
     `Attached is the AFE Career Tours report for tours finished ${period} (India time): ${finished}.`,
     '',
     ...counts.map((c) => `- ${c.tour} (${c.language}): ${c.count}`),
+    ...(scores ? ['', scores] : []),
     ...(report.notes.length
       ? ['', 'Notes:', ...report.notes.map((x) => `- ${x}`)]
       : []),

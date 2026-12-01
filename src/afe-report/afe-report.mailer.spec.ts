@@ -53,6 +53,22 @@ describe('reportEmail', () => {
     expect(email.text).toContain('signed up with a Student ID');
   });
 
+  it('gives the overall scores, and none for an empty report', () => {
+    const scored = report({
+      rows: [
+        row({ csatAvg: 5, itpAvg: 4, npsScore: 100 }),
+        row({ csatAvg: 4, itpAvg: 5, npsScore: -100 }),
+      ],
+    });
+    const line =
+      'Overall scores: CSAT 4.50 (2 answers), ITP 4.50 (2 answers), NPS 0.00 (2 answers).';
+    expect(reportEmail(scored).text).toContain(line);
+    expect(reportEmail(scored).html).toContain(line);
+    expect(reportEmail(report({ rows: [] })).text).not.toContain(
+      'Overall scores',
+    );
+  });
+
   it('escapes HTML in names and notes', () => {
     const email = reportEmail(report());
     expect(email.html).toContain('&lt;b&gt;Tour&lt;/b&gt;');
