@@ -56,8 +56,8 @@ describe('reportEmail', () => {
   it('gives the overall scores, and none for an empty report', () => {
     const scored = report({
       rows: [
-        row({ csatAvg: 5, itpAvg: 4, npsScore: 100 }),
-        row({ csatAvg: 4, itpAvg: 5, npsScore: -100 }),
+        row({ csatAvg: 5, itpAvg: 4, npsScore: 10 }),
+        row({ csatAvg: 4, itpAvg: 5, npsScore: 2 }),
       ],
     });
     const line =

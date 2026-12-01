@@ -100,7 +100,7 @@ export interface ReportRow {
   csatAvg: number | null;
   /** Interest in careers of the future, 1-5 (feedback Q1). */
   itpAvg: number | null;
-  /** 100 promoter, 0 passive, -100 detractor (feedback Q6, 0-10). */
+  /** The respondent's 0-10 "likely to recommend" rating (feedback Q6). */
   npsScore: number | null;
   totalWatchTimeSeconds: number;
   sessionCompletedFlag: 0 | 1;
@@ -431,7 +431,7 @@ export function buildReportRows(
         role === 'teacher' && studentCount === 1 ? 'Teachers' : 'Students',
       csatAvg: stars,
       itpAvg: interest,
-      npsScore: npsScoreOf(recommend),
+      npsScore: recommend,
       totalWatchTimeSeconds: watched.reduce(
         (sum, v) => sum + (v.durationSeconds ?? 0),
         0,
@@ -499,8 +499,8 @@ export interface Score {
 
 /**
  * The period's scores over all rows that answered: average CSAT and ITP
- * (1-5), and NPS = % promoters - % detractors (the average of the rows'
- * +100 / 0 / -100).
+ * (1-5), and NPS = % promoters (9-10) - % detractors (0-6), from the rows'
+ * 0-10 ratings, so -100 to +100.
  */
 export function overallScores(rows: ReportRow[]): {
   csat: Score;
@@ -518,7 +518,13 @@ export function overallScores(rows: ReportRow[]): {
   return {
     csat: score(rows.map((r) => r.csatAvg)),
     itp: score(rows.map((r) => r.itpAvg)),
-    nps: score(rows.map((r) => r.npsScore)),
+    // Each rating counts +100 (promoter), 0 (passive) or -100 (detractor);
+    // their average is % promoters - % detractors.
+    nps: score(
+      rows.map((r) =>
+        typeof r.npsScore === 'number' ? npsScoreOf(r.npsScore) : null,
+      ),
+    ),
   };
 }
 

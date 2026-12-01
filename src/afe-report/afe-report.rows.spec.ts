@@ -248,7 +248,7 @@ describe('buildReportRows', () => {
       unitType: 'Students',
       csatAvg: 4, // 4 stars
       itpAvg: 4, // "Somewhat"
-      npsScore: 100, // 10/10: promoter
+      npsScore: 10, // the 0-10 rating as given
       totalWatchTimeSeconds: 404, // 244 + 160 + (no length set)
       sessionCompletedFlag: 1,
       teacherFeedbackText: '',
@@ -290,7 +290,7 @@ describe('buildReportRows', () => {
     expect(row.dataCollectionMethod).toBe('Individual');
     expect(row.csatAvg).toBe(5);
     expect(row.itpAvg).toBe(1); // "Not at all"
-    expect(row.npsScore).toBe(-100); // 6/10: detractor
+    expect(row.npsScore).toBe(6); // the 0-10 rating as given
     expect(row.totalWatchTimeSeconds).toBe(244);
     expect(row.sessionCompletedFlag).toBe(0);
     expect(row.sessionId).toBe('');
@@ -502,13 +502,14 @@ describe('overall scores', () => {
   const r = (csatAvg, itpAvg, npsScore) =>
     ({ csatAvg, itpAvg, npsScore }) as any;
 
-  it('averages CSAT and ITP and turns the NPS column into % promoters - % detractors', () => {
-    // 2 promoters, 1 passive, 1 detractor, 1 unanswered: (2 - 1) / 4 = 25.00
+  it('averages CSAT and ITP and turns the 0-10 ratings into NPS = % promoters - % detractors', () => {
+    // Ratings 10 and 9 promoters, 8 passive, 3 detractor, 1 unanswered:
+    // (2 - 1) / 4 = 25.00
     const rows = [
-      r(5, 5, 100),
-      r(4, 4, 100),
-      r(4, 3, 0),
-      r(2, null, -100),
+      r(5, 5, 10),
+      r(4, 4, 9),
+      r(4, 3, 8),
+      r(2, null, 3),
       r(null, null, null),
     ];
     expect(overallScores(rows)).toEqual({
@@ -518,6 +519,14 @@ describe('overall scores', () => {
     });
     expect(overallScoresText(rows)).toBe(
       'CSAT 3.75 (4 answers), ITP 4.00 (3 answers), NPS 25.00 (4 answers)',
+    );
+  });
+
+  it('NPS edges: 7 is passive, 6.5 is a detractor, all promoters is 100', () => {
+    expect(overallScores([r(null, null, 7)]).nps.value).toBe(0);
+    expect(overallScores([r(null, null, 6.5)]).nps.value).toBe(-100);
+    expect(overallScores([r(null, null, 9), r(null, null, 10)]).nps.value).toBe(
+      100,
     );
   });
 
