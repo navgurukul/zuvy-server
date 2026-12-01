@@ -912,6 +912,7 @@ export class AdminMentorSessionsService {
 
     const timeline = [
       row.bookedAt && { event: 'BOOKED', timestamp: row.bookedAt },
+      row.confirmedAt && { event: 'CONFIRMED', timestamp: row.confirmedAt },
       // Every reschedule step, from the booking's notifications (the booking
       // row keeps only the latest state). A request still waiting has no
       // notification yet if it failed to send, so the row fills that in.
