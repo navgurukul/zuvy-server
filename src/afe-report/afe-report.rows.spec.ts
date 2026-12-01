@@ -9,15 +9,19 @@ import {
   assembleTours,
   buildReportRows,
   chapterKey,
+  distributionChannelHostIdOf,
   istDate,
   istDayNumber,
   istHour,
   istMidnight,
   istWallClock,
   languageOf,
+  overallScores,
+  overallScoresText,
   productNameOf,
   reportNotes,
   sessionAt,
+  tourIdOf,
 } from './afe-report.rows';
 
 // A Hindi Robotics tour: sign-up form, three videos (one without a length),
@@ -69,7 +73,8 @@ const QUESTIONS: FormQuestion[] = [...SIGNUP, ...FEEDBACK];
 
 // Hindi sign-up: Q1 role (1 = student, 2 = teacher), Q2 name, Q3 email,
 // Q4 grade, Q5 school type, Q6 student count.
-// Hindi feedback: Q5 stars (1 = 5 stars), Q6 recommend, Q3/Q4 free text.
+// Hindi feedback: Q1 interest (1 = A lot), Q5 stars (1 = 5 stars),
+// Q6 recommend, Q3/Q4 free text.
 function answersFor(
   userId: number,
   a: {
@@ -79,6 +84,7 @@ function answersFor(
     grades: number[];
     school: number;
     count: string;
+    interest?: number;
     stars?: number;
     recommend?: string;
     best?: string;
@@ -94,6 +100,8 @@ function answersFor(
   set(SIGNUP[3], { chosenOptions: a.grades, answer: null });
   set(SIGNUP[4], { chosenOptions: [a.school], answer: null });
   set(SIGNUP[5], { chosenOptions: [], answer: a.count });
+  if (a.interest)
+    set(FEEDBACK[0], { chosenOptions: [a.interest], answer: null });
   if (a.stars) set(FEEDBACK[4], { chosenOptions: [a.stars], answer: null });
   set(FEEDBACK[5], { chosenOptions: [], answer: a.recommend ?? null });
   set(FEEDBACK[2], { chosenOptions: [], answer: a.best ?? null });
@@ -190,6 +198,7 @@ describe('buildReportRows', () => {
           grades: [4],
           school: 6,
           count: '4',
+          interest: 2,
           stars: 2,
           recommend: '10',
         }),
@@ -230,12 +239,16 @@ describe('buildReportRows', () => {
       grade: '8',
       schoolType: 'KGBV',
       courseContent: 'Robotics Fulfillment Center Tour',
+      tourId: 'CT-L-FC-01',
+      distributionChannelHostId: 'AFE-IN-FC-ZVY-HI-2025',
       sessionId: 'CT_IN_20261118_36060100101_0000001', // the login before the finish
       completionDate: finishedAt,
       studentCount: 4,
       dataCollectionMethod: 'Classroom aggregation',
       unitType: 'Students',
-      itpAvg: 4.5, // 4 stars and 10/10 -> (4 + 5) / 2
+      csatAvg: 4, // 4 stars
+      itpAvg: 4, // "Somewhat"
+      npsScore: 100, // 10/10: promoter
       totalWatchTimeSeconds: 404, // 244 + 160 + (no length set)
       sessionCompletedFlag: 1,
       teacherFeedbackText: '',
@@ -259,7 +272,9 @@ describe('buildReportRows', () => {
           grades: [6],
           school: 1,
           count: '1',
+          interest: 5,
           stars: 1,
+          recommend: '6',
         }),
         watchedVideos: new Set([chapterKey(73302, 11)]),
       }),
@@ -273,7 +288,9 @@ describe('buildReportRows', () => {
       '',
     ]);
     expect(row.dataCollectionMethod).toBe('Individual');
-    expect(row.itpAvg).toBe(5);
+    expect(row.csatAvg).toBe(5);
+    expect(row.itpAvg).toBe(1); // "Not at all"
+    expect(row.npsScore).toBe(-100); // 6/10: detractor
     expect(row.totalWatchTimeSeconds).toBe(244);
     expect(row.sessionCompletedFlag).toBe(0);
     expect(row.sessionId).toBe('');
@@ -305,7 +322,7 @@ describe('buildReportRows', () => {
     expect(row.teacherFeedbackText).toBe(
       'Favourite part: The robots | Suggestions: Longer videos',
     );
-    expect(row.itpAvg).toBeNull();
+    expect([row.csatAvg, row.itpAvg, row.npsScore]).toEqual([null, null, null]);
   });
 
   it('teacher with a class: unit_type stays Students', () => {
@@ -355,7 +372,7 @@ describe('buildReportRows', () => {
     expect(row.schoolType).toBe('');
     expect(row.studentCount).toBe(1);
     expect(row.unitType).toBe('Students');
-    expect(row.itpAvg).toBeNull();
+    expect([row.csatAvg, row.itpAvg, row.npsScore]).toEqual([null, null, null]);
     expect(row.studentId).toBe('3');
   });
 
@@ -400,6 +417,114 @@ describe('notes', () => {
     expect(reportNotes([], [], tours, [])).toEqual([
       'No tours were finished in this period.',
     ]);
+  });
+  it('flags a finished tour that is not in the CT Inventory', () => {
+    const bengali = assembleTours(
+      CHAPTERS.map((c) => ({
+        ...c,
+        bootcampName: 'AFE-Career-Tours(Bengali)',
+      })),
+      QUESTIONS,
+    );
+    const tour = bengali.tours.get(323);
+    expect(tour.tourId).toBe('CT-L-FC-01');
+    expect(tour.distributionChannelHostId).toBe('');
+    const notes = reportNotes(
+      [{} as any],
+      [{ userId: 1, moduleId: 323, completedAt: new Date() }],
+      bengali.tours,
+      [],
+    );
+    expect(notes).toContain(
+      '"Robotics Fulfillment Center Tour (Hindi)" (Bengali) is not in the CT Inventory, so its Tour_ID or Distribution_Channel_Host_ID is empty.',
+    );
+  });
+});
+
+describe('Tour_ID and Distribution_Channel_Host_ID', () => {
+  // The client's "Navg Distributions ids and Tour ids CT Inventory" sheet.
+  const INVENTORY: [string, string, string][] = [
+    ['Amazon Music: Beats के पीछे के Careers (Hindi)', 'CT-L-AM-01', '2026'],
+    ['AWS डेटा सेंटर टूर: Cloud Computing की खोज', 'CT-L-AWS-01', '2025'],
+    ['Robotics Fulfillment Center Tour (Kannada)', 'CT-L-FC-01', '2025'],
+  ];
+  const LANGS: [string, string][] = [
+    ['English', 'EN'],
+    ['Hindi', 'HI'],
+    ['Tamil', 'TA'],
+    ['Telugu', 'TE'],
+    ['Kannada', 'KN'],
+    ['Marathi', 'MR'],
+    ['Gujarati', 'GU'],
+    ['Odia', 'OR'],
+  ];
+
+  it('gives all 24 inventory ids: 3 tours in 8 languages', () => {
+    const ids = INVENTORY.flatMap(([module]) =>
+      LANGS.map(([lang]) => distributionChannelHostIdOf(module, lang)),
+    );
+    expect(ids).toEqual(
+      INVENTORY.flatMap(([, tourId, year]) =>
+        LANGS.map(
+          ([, code]) => `AFE-IN-${tourId.split('-')[2]}-ZVY-${code}-${year}`,
+        ),
+      ),
+    );
+    expect(ids).toContain('AFE-IN-AM-ZVY-EN-2026');
+    expect(ids).toContain('AFE-IN-AWS-ZVY-OR-2025');
+    expect(ids).toContain('AFE-IN-FC-ZVY-GU-2025');
+    expect(new Set(ids).size).toBe(24);
+  });
+
+  it('Tour_ID per tour, in any language', () => {
+    expect(INVENTORY.map(([module]) => tourIdOf(module))).toEqual([
+      'CT-L-AM-01',
+      'CT-L-AWS-01',
+      'CT-L-FC-01',
+    ]);
+    expect(tourIdOf('Robotics ఫుల్‌ఫిల్మెంట్  సెంటర్ టూర్ (Telugu)')).toBe(
+      'CT-L-FC-01',
+    );
+    expect(tourIdOf('Some New Tour')).toBe('');
+  });
+
+  it('empty for a language or tour not in the inventory', () => {
+    expect(distributionChannelHostIdOf(INVENTORY[0][0], 'Bengali')).toBe('');
+    expect(distributionChannelHostIdOf(INVENTORY[0][0], '')).toBe('');
+    expect(distributionChannelHostIdOf('Some New Tour', 'Hindi')).toBe('');
+    expect(distributionChannelHostIdOf(INVENTORY[2][0], ' oriya ')).toBe(
+      'AFE-IN-FC-ZVY-OR-2025',
+    );
+  });
+});
+
+describe('overall scores', () => {
+  const r = (csatAvg, itpAvg, npsScore) =>
+    ({ csatAvg, itpAvg, npsScore }) as any;
+
+  it('averages CSAT and ITP and turns the NPS column into % promoters - % detractors', () => {
+    // 2 promoters, 1 passive, 1 detractor, 1 unanswered: (2 - 1) / 4 = 25.00
+    const rows = [
+      r(5, 5, 100),
+      r(4, 4, 100),
+      r(4, 3, 0),
+      r(2, null, -100),
+      r(null, null, null),
+    ];
+    expect(overallScores(rows)).toEqual({
+      csat: { value: 3.75, responses: 4 },
+      itp: { value: 4, responses: 3 },
+      nps: { value: 25, responses: 4 },
+    });
+    expect(overallScoresText(rows)).toBe(
+      'CSAT 3.75 (4 answers), ITP 4.00 (3 answers), NPS 25.00 (4 answers)',
+    );
+  });
+
+  it('no answers', () => {
+    expect(overallScoresText([r(null, null, null)])).toBe(
+      'CSAT no answers, ITP no answers, NPS no answers',
+    );
   });
 });
 

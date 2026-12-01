@@ -5,8 +5,9 @@ import {
   detectSignupQuestions,
   feedbackText,
   gradeAnswer,
-  itpAverage,
+  interestScoreAnswer,
   looksLikeEmail,
+  npsScoreOf,
   recommendScoreOf,
   roleAnswer,
   schoolTypeAnswer,
@@ -31,7 +32,12 @@ export const TOPIC = { VIDEO: 1, FORM: 7 } as const;
 export const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The report's columns, in the order of the client's sample sheet. */
+/**
+ * The report's columns, in the order of the client's sample sheet, with
+ * Tour_ID and Distribution_Channel_Host_ID (from the client's CT Inventory)
+ * beside the course, and csat_avg / nps_score (from the AFE Partner Data
+ * Collection Guide, fields 21 and 23) on either side of itp_avg.
+ */
 export const REPORT_COLUMNS = [
   { key: 'studentName', header: 'Student Name', width: 24 },
   { key: 'studentId', header: 'Student ID', width: 22 },
@@ -43,12 +49,20 @@ export const REPORT_COLUMNS = [
   { key: 'grade', header: "Student's grade", width: 14 },
   { key: 'schoolType', header: 'Enter school type', width: 26 },
   { key: 'courseContent', header: 'Course content', width: 44 },
+  { key: 'tourId', header: 'Tour_ID', width: 13 },
+  {
+    key: 'distributionChannelHostId',
+    header: 'Distribution_Channel_Host_ID',
+    width: 28,
+  },
   { key: 'sessionId', header: 'Session ID', width: 38 },
   { key: 'completionDate', header: 'completion_date', width: 24 },
   { key: 'studentCount', header: 'student_count', width: 13 },
   { key: 'dataCollectionMethod', header: 'data_collection_method', width: 22 },
   { key: 'unitType', header: 'unit_type', width: 10 },
+  { key: 'csatAvg', header: 'csat_avg', width: 9 },
   { key: 'itpAvg', header: 'itp_avg', width: 8 },
+  { key: 'npsScore', header: 'nps_score', width: 10 },
   {
     key: 'totalWatchTimeSeconds',
     header: 'total_watch_time_seconds',
@@ -75,12 +89,19 @@ export interface ReportRow {
   grade: string;
   schoolType: string;
   courseContent: string;
+  tourId: string;
+  distributionChannelHostId: string;
   sessionId: string;
   completionDate: Date;
   studentCount: number;
   dataCollectionMethod: 'Individual' | 'Classroom aggregation';
   unitType: 'Students' | 'Teachers';
+  /** Overall experience, 1-5 stars (feedback Q5). */
+  csatAvg: number | null;
+  /** Interest in careers of the future, 1-5 (feedback Q1). */
   itpAvg: number | null;
+  /** 100 promoter, 0 passive, -100 detractor (feedback Q6, 0-10). */
+  npsScore: number | null;
   totalWatchTimeSeconds: number;
   sessionCompletedFlag: 0 | 1;
   teacherFeedbackText: string;
@@ -93,21 +114,84 @@ export interface ReportRow {
 export const DATA_SOURCE = 'Zuvy Platform';
 export const PARTNER_NAME = 'Zuvy';
 
+interface Product {
+  match: RegExp;
+  name: string;
+  tourId: string;
+  /** The tour's part of Distribution_Channel_Host_ID, and its year there. */
+  hostCode: string;
+  hostYear: number;
+}
+
 // The three tours, by the English names the client uses. Module names in
 // other languages keep the Latin "AWS" / "Robotics" / "Amazon Music".
-const PRODUCTS: { match: RegExp; name: string }[] = [
+// Tour_ID and the Distribution_Channel_Host_ID parts come from the client's
+// "Navg Distributions ids and Tour ids CT Inventory" sheet.
+const PRODUCTS: Product[] = [
   {
     match: /\bAWS\b/i,
     name: 'AWS Data Center Tour: Uncovering Cloud Computing',
+    tourId: 'CT-L-AWS-01',
+    hostCode: 'AWS',
+    hostYear: 2025,
   },
-  { match: /robotics/i, name: 'Robotics Fulfillment Center Tour' },
-  { match: /amazon\s*music/i, name: 'Amazon Music: Careers Behind the Beats' },
+  {
+    match: /robotics/i,
+    name: 'Robotics Fulfillment Center Tour',
+    tourId: 'CT-L-FC-01',
+    hostCode: 'FC',
+    hostYear: 2025,
+  },
+  {
+    match: /amazon\s*music/i,
+    name: 'Amazon Music: Careers Behind the Beats',
+    tourId: 'CT-L-AM-01',
+    hostCode: 'AM',
+    hostYear: 2026,
+  },
 ];
+
+// Language codes of Distribution_Channel_Host_ID, from the same sheet.
+const LANGUAGE_CODES: Record<string, string> = {
+  english: 'EN',
+  hindi: 'HI',
+  tamil: 'TA',
+  telugu: 'TE',
+  kannada: 'KN',
+  marathi: 'MR',
+  gujarati: 'GU',
+  odia: 'OR',
+  oriya: 'OR',
+};
+
+function productOf(moduleName: string | null): Product | undefined {
+  const name = (moduleName ?? '').replace(/\s+/g, ' ').trim();
+  return PRODUCTS.find((p) => p.match.test(name));
+}
 
 export function productNameOf(moduleName: string | null): string {
   const name = (moduleName ?? '').replace(/\s+/g, ' ').trim();
-  const product = PRODUCTS.find((p) => p.match.test(name));
+  const product = productOf(name);
   return product ? product.name : name.replace(/\s*\([^)]*\)\s*$/, '');
+}
+
+/** "CT-L-FC-01" for the Robotics tour in any language; "" if unknown. */
+export function tourIdOf(moduleName: string | null): string {
+  return productOf(moduleName)?.tourId ?? '';
+}
+
+/**
+ * "AFE-IN-FC-ZVY-HI-2025" for the Hindi Robotics tour: the tour, then the
+ * language. "" if the tour or the language is not in the CT Inventory.
+ */
+export function distributionChannelHostIdOf(
+  moduleName: string | null,
+  language: string,
+): string {
+  const product = productOf(moduleName);
+  const code = LANGUAGE_CODES[language.trim().toLowerCase()];
+  if (!product || !code) return '';
+  return `AFE-IN-${product.hostCode}-ZVY-${code}-${product.hostYear}`;
 }
 
 /** "AFE-Career-Tours(Telugu)" -> "Telugu". The language column is unreliable. */
@@ -143,6 +227,8 @@ export interface TourModule {
   bootcampId: number;
   language: string;
   productName: string;
+  tourId: string; // "" if not in the CT Inventory
+  distributionChannelHostId: string; // "" if not in the CT Inventory
   signup: TourForm | null;
   feedback: TourForm;
   videos: { chapterId: number; durationSeconds: number | null }[];
@@ -197,12 +283,18 @@ export function assembleTours(
       skipped.push({ moduleId, moduleName, reason: 'no feedback form' });
       continue;
     }
+    const language = languageOf(first.bootcampName, first.bootcampLanguage);
     tours.set(moduleId, {
       moduleId,
       moduleName,
       bootcampId: first.bootcampId,
-      language: languageOf(first.bootcampName, first.bootcampLanguage),
+      language,
       productName: productNameOf(first.moduleName),
+      tourId: tourIdOf(first.moduleName),
+      distributionChannelHostId: distributionChannelHostIdOf(
+        first.moduleName,
+        language,
+      ),
       signup: toForm(forms[0]),
       feedback: toForm(forms[forms.length - 1]),
       videos: list
@@ -290,6 +382,10 @@ export function buildReportRows(
       questionOf(tour.feedback, feedbackIds.rating),
       answerOf(feedbackIds.rating),
     );
+    const interest = interestScoreAnswer(
+      questionOf(tour.feedback, feedbackIds.interest),
+      answerOf(feedbackIds.interest),
+    );
     const recommend = recommendScoreOf(
       textAnswer(answerOf(feedbackIds.recommend)),
     );
@@ -320,6 +416,8 @@ export function buildReportRows(
         answerOf(signupIds.schoolType),
       ),
       courseContent: tour.productName,
+      tourId: tour.tourId,
+      distributionChannelHostId: tour.distributionChannelHostId,
       sessionId: sessionAt(
         inputs.sessions.get(finish.userId),
         finish.completedAt,
@@ -331,7 +429,9 @@ export function buildReportRows(
       // Students, except a teacher who watched alone.
       unitType:
         role === 'teacher' && studentCount === 1 ? 'Teachers' : 'Students',
-      itpAvg: itpAverage(stars, recommend),
+      csatAvg: stars,
+      itpAvg: interest,
+      npsScore: npsScoreOf(recommend),
       totalWatchTimeSeconds: watched.reduce(
         (sum, v) => sum + (v.durationSeconds ?? 0),
         0,
@@ -377,6 +477,11 @@ export function reportNotes(
         `${missing} video(s) in "${tour.moduleName}" have no length set, so total_watch_time_seconds is too low for that tour. Set the video length in the course editor.`,
       );
     }
+    if (tour && (!tour.tourId || !tour.distributionChannelHostId)) {
+      notes.push(
+        `"${tour.moduleName}" (${tour.language || 'no language'}) is not in the CT Inventory, so its Tour_ID or Distribution_Channel_Host_ID is empty.`,
+      );
+    }
   }
   for (const s of skipped) {
     notes.push(
@@ -385,6 +490,50 @@ export function reportNotes(
   }
   if (rows.length === 0) notes.push('No tours were finished in this period.');
   return notes;
+}
+
+export interface Score {
+  value: number | null; // two decimals; null when nobody answered
+  responses: number;
+}
+
+/**
+ * The period's scores over all rows that answered: average CSAT and ITP
+ * (1-5), and NPS = % promoters - % detractors (the average of the rows'
+ * +100 / 0 / -100).
+ */
+export function overallScores(rows: ReportRow[]): {
+  csat: Score;
+  itp: Score;
+  nps: Score;
+} {
+  const score = (values: (number | null)[]): Score => {
+    const answered = values.filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v),
+    );
+    if (answered.length === 0) return { value: null, responses: 0 };
+    const mean = answered.reduce((a, b) => a + b, 0) / answered.length;
+    return { value: Math.round(mean * 100) / 100, responses: answered.length };
+  };
+  return {
+    csat: score(rows.map((r) => r.csatAvg)),
+    itp: score(rows.map((r) => r.itpAvg)),
+    nps: score(rows.map((r) => r.npsScore)),
+  };
+}
+
+/** "CSAT 4.52 (31 answers), ITP 4.10 (30 answers), NPS 61.29 (31 answers)". */
+export function overallScoresText(rows: ReportRow[]): string {
+  const scores = overallScores(rows);
+  const part = (label: string, s: Score) =>
+    s.value === null
+      ? `${label} no answers`
+      : `${label} ${s.value.toFixed(2)} (${s.responses} answer${s.responses === 1 ? '' : 's'})`;
+  return [
+    part('CSAT', scores.csat),
+    part('ITP', scores.itp),
+    part('NPS', scores.nps),
+  ].join(', ');
 }
 
 // ---- dates (India Standard Time, UTC+5:30, no daylight saving) ----
