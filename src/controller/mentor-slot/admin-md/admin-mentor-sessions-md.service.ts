@@ -37,6 +37,7 @@ import {
   zuvyOrganizations,
   zuvyMentorSessionAttendanceIntervals,
   zuvyZoomWebhookEvents,
+  zuvyNotifications,
 } from '../../../../drizzle/schema';
 import {
   AdminMentorSessionsFilterDto,
@@ -53,6 +54,15 @@ import { MentorshipConfigService } from '../mentorship-rules/mentorship-config.s
 import { CreditState } from '../mentorship-rules/mentorship-rules';
 import { RbacService } from '../../../rbac/rbac.service';
 import { VIEW_MENTORSHIP_PERMISSION } from '../../../rbac/utility';
+import {
+  AdminSessionStatus,
+  adminRecordingStatus,
+  mentorFeedbackParts,
+  sessionStatusIs,
+  sessionStatusOf,
+  sessionStatusSql,
+  statusOfFilter,
+} from '../admin/session-status';
 
 /**
  * Status the recording worker sets once the merged video has been uploaded and
@@ -62,6 +72,71 @@ const RECORDING_FINAL_STATUS = 'COMPLETED';
 
 const studentUser = alias(users, 'student_user');
 const mentorUser = alias(users, 'mentor_user');
+
+/**
+ * Booking columns every session response needs (list, export, detail). The
+ * queries using them join slot availability, slot management, the student's
+ * enrolment in the course and both user aliases.
+ */
+const sessionColumns = {
+  status: zuvyMentorSlotBooking.status,
+  lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
+  rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
+  rescheduleRequestedAt: zuvyMentorSlotBooking.rescheduleRequestedAt,
+  // Participant join URL. The host start URL (zoomStartUrl) is never sent.
+  meetingLink: zuvyMentorSlotBooking.meetingLink,
+  // First join times from the Zoom join events, kept on the booking.
+  bookingMentorJoinedAt: zuvyMentorSlotBooking.mentorJoinedAt,
+  bookingStudentJoinedAt: zuvyMentorSlotBooking.studentJoinedAt,
+  joinedAt: zuvyMentorSlotBooking.joinedAt,
+  leftAt: zuvyMentorSlotBooking.leftAt,
+  bookedAt: zuvyMentorSlotBooking.bookedAt,
+  confirmedAt: zuvyMentorSlotBooking.confirmedAt,
+  cancelledAt: zuvyMentorSlotBooking.cancelledAt,
+  completedAt: zuvyMentorSlotBooking.completedAt,
+  cancelledBy: zuvyMentorSlotBooking.cancelledBy,
+  cancellationAskedBy: zuvyMentorSlotBooking.cancellationAskedBy,
+  cancellationCategory: zuvyMentorSlotBooking.cancellationCategory,
+  cancellationReason: zuvyMentorSlotBooking.cancellationReason,
+  mentorRating: zuvyMentorSlotBooking.mentorRating,
+  studentRating: zuvyMentorSlotBooking.studentRating,
+  mentorFeedback: zuvyMentorSlotBooking.mentorFeedback,
+  studentFeedback: zuvyMentorSlotBooking.studentFeedback,
+  // Internal only — used to derive participant attendance.
+  isZoomMeet: zuvyMentorSlotBooking.isZoomMeet,
+  zoomMeetingId: zuvyMentorSlotBooking.zoomMeetingId,
+  // Removed from the course: no enrolment in it, dropped out, or the user
+  // is gone. The booking itself is always kept.
+  studentRemoved: sql<boolean>`(${studentUser.id} IS NULL OR ${zuvyBatchEnrollments.id} IS NULL OR COALESCE(${zuvyBatchEnrollments.status}, 'active') = 'dropout')`,
+  // Mentor profile no longer active, or the user is gone.
+  mentorRemoved: sql<boolean>`(${mentorUser.id} IS NULL OR COALESCE(${zuvyMentorSlotManagement.status}, 'active') <> 'active')`,
+};
+
+/** A join link we can show: Zoom/Meet saves 'N/A' when there was none. */
+const joinLink = (link: string | null | undefined) =>
+  link && /^https?:\/\//i.test(link) ? link : null;
+
+const toDate = (v: Date | string | null | undefined) =>
+  v ? new Date(v) : null;
+
+/** The session's best recording: the finished upload, else the latest row. */
+function pickRecording(
+  rows: Array<{ status: string | null; driveLink: string | null }>,
+): { status: string | null; url: string | null } | null {
+  const ready = rows.find(
+    (r) => r.status === RECORDING_FINAL_STATUS && !!r.driveLink,
+  );
+  const best = ready ?? rows[0];
+  return best ? { status: best.status, url: best.driveLink } : null;
+}
+
+/** Notification types that record a reschedule step, and their event name. */
+const RESCHEDULE_EVENTS: Record<string, string> = {
+  RESCHEDULE_REQUEST: 'RESCHEDULE_REQUESTED',
+  RESCHEDULE_ACCEPTED: 'RESCHEDULE_ACCEPTED',
+  RESCHEDULE_DECLINED: 'RESCHEDULE_DECLINED',
+  RESCHEDULE_EXPIRED: 'RESCHEDULE_EXPIRED',
+};
 
 interface AdminRequester {
   id: number | string;
@@ -242,7 +317,15 @@ export class AdminMentorSessionsService {
       );
     }
     if (query.status) {
-      conditions.push(eq(zuvyMentorSlotBooking.status, query.status));
+      // upcoming | action_needed | completed | no_show (missed) | cancelled,
+      // the same status as each row's sessionStatus. Any other value is the
+      // raw booking status, as before.
+      const status = statusOfFilter(query.status);
+      conditions.push(
+        status
+          ? sessionStatusIs(status)
+          : eq(zuvyMentorSlotBooking.status, query.status),
+      );
     }
     if (query.lifecycleState) {
       conditions.push(
@@ -468,23 +551,7 @@ export class AdminMentorSessionsService {
         slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
         status: zuvyMentorSlotBooking.status,
         lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
-        rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
-        // Participant join URL only — never expose the Zoom host start URL.
-        // meetingLink: zuvyMentorSlotBooking.meetingLink,
-        joinedAt: zuvyMentorSlotBooking.joinedAt,
-        leftAt: zuvyMentorSlotBooking.leftAt,
-        bookedAt: zuvyMentorSlotBooking.bookedAt,
-        cancelledAt: zuvyMentorSlotBooking.cancelledAt,
-        completedAt: zuvyMentorSlotBooking.completedAt,
-        cancelledBy: zuvyMentorSlotBooking.cancelledBy,
-        cancellationReason: zuvyMentorSlotBooking.cancellationReason,
-        mentorRating: zuvyMentorSlotBooking.mentorRating,
-        studentRating: zuvyMentorSlotBooking.studentRating,
-        mentorFeedback: zuvyMentorSlotBooking.mentorFeedback,
-        studentFeedback: zuvyMentorSlotBooking.studentFeedback,
-        // Internal only — used to derive participant attendance.
-        isZoomMeet: zuvyMentorSlotBooking.isZoomMeet,
-        zoomMeetingId: zuvyMentorSlotBooking.zoomMeetingId,
+        ...sessionColumns,
       })
       .from(zuvyMentorSlotBooking)
       .leftJoin(
@@ -552,49 +619,17 @@ export class AdminMentorSessionsService {
         ),
       ]);
 
-    const data = rows.map((row) => {
-      const recording = recordingsByBooking.get(row.bookingId);
-      const credits = this.toCreditFields(
-        creditsByStudent.get(String(row.studentId)),
-      );
-
-      return {
-        bookingId: row.bookingId,
-        courseName: row.courseName ?? null,
-        batchName: row.batchName ?? null,
-        mentor: {
-          id: Number(row.mentorId),
-          name: row.mentorName ?? null,
-          email: row.mentorEmail ?? null,
+    const data = rows.map((row) =>
+      this.presentSession(
+        row,
+        {
+          recording: recordingsByBooking.get(row.bookingId) ?? null,
+          attendance: attendanceByBooking.get(row.bookingId),
+          credit: creditsByStudent.get(String(row.studentId)),
         },
-        student: {
-          id: Number(row.studentId),
-          name: row.studentName ?? null,
-          email: row.studentEmail ?? null,
-        },
-        slotStart: row.slotStart ?? null,
-        slotEnd: row.slotEnd ?? null,
-        status: row.status,
-        lifecycleState: row.lifecycleState,
-        rescheduleStatus: row.rescheduleStatus,
-        // meetingLink: row.meetingLink,
-        joinedAt: row.joinedAt,
-        leftAt: row.leftAt,
-        bookedAt: row.bookedAt,
-        cancelledAt: row.cancelledAt,
-        completedAt: row.completedAt,
-        cancelledBy: row.cancelledBy,
-        cancellationReason: row.cancellationReason,
-        mentorRating: row.mentorRating,
-        studentRating: row.studentRating,
-        mentorFeedback: row.mentorFeedback,
-        studentFeedback: row.studentFeedback,
-        recordingUrl: recording?.url ?? null,
-        recordingStatus: recording?.status ?? null,
-        ...credits,
-        ...attendanceByBooking.get(row.bookingId),
-      };
-    });
+        now,
+      ),
+    );
 
     return { data, total: Number(total) };
   }
@@ -641,9 +676,21 @@ export class AdminMentorSessionsService {
       this.buildAttendanceFilter('MENTOR_NO_SHOW'),
     );
 
+    const statusCount = (s: AdminSessionStatus) =>
+      sql<number>`COUNT(*) FILTER (WHERE ${sessionStatusSql} = ${s})`;
+
     const [row] = await db
       .select({
         totalSessions: count(),
+        // The six C1 cards. Each equals the table total for the matching
+        // status filter (same sessionStatus rules).
+        upcomingSessions: statusCount('upcoming'),
+        actionNeededSessions: statusCount('action_needed'),
+        noShowSessions: statusCount('missed'),
+        // "Avg rating (from students)": the students' rating of the mentor.
+        averageRating: sql<
+          string | null
+        >`ROUND(AVG(${booking.studentRating})::numeric, 2)`,
         completedSessions: sql<number>`COUNT(*) FILTER (WHERE ${booking.sessionLifecycleState} = 'COMPLETED' AND ${notCancelled})`,
         cancelledSessions: sql<number>`COUNT(*) FILTER (WHERE ${isCancelled})`,
         scheduledSessions: sql<number>`COUNT(*) FILTER (WHERE ${booking.sessionLifecycleState} = 'SCHEDULED' AND ${notCancelled})`,
@@ -694,6 +741,10 @@ export class AdminMentorSessionsService {
       status: 'success',
       data: {
         totalSessions: Number(row.totalSessions),
+        upcomingSessions: Number(row.upcomingSessions),
+        actionNeededSessions: Number(row.actionNeededSessions),
+        noShowSessions: Number(row.noShowSessions),
+        averageRating: toAvg(row.averageRating),
         completedSessions: Number(row.completedSessions),
         cancelledSessions: Number(row.cancelledSessions),
         scheduledSessions: Number(row.scheduledSessions),
@@ -729,24 +780,7 @@ export class AdminMentorSessionsService {
         studentEmail: studentUser.email,
         slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
         slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
-        status: zuvyMentorSlotBooking.status,
-        lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
-        rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
-        joinedAt: zuvyMentorSlotBooking.joinedAt,
-        leftAt: zuvyMentorSlotBooking.leftAt,
-        bookedAt: zuvyMentorSlotBooking.bookedAt,
-        confirmedAt: zuvyMentorSlotBooking.confirmedAt,
-        rescheduleRequestedAt: zuvyMentorSlotBooking.rescheduleRequestedAt,
-        cancelledAt: zuvyMentorSlotBooking.cancelledAt,
-        completedAt: zuvyMentorSlotBooking.completedAt,
-        cancelledBy: zuvyMentorSlotBooking.cancelledBy,
-        cancellationReason: zuvyMentorSlotBooking.cancellationReason,
-        mentorRating: zuvyMentorSlotBooking.mentorRating,
-        studentRating: zuvyMentorSlotBooking.studentRating,
-        mentorFeedback: zuvyMentorSlotBooking.mentorFeedback,
-        studentFeedback: zuvyMentorSlotBooking.studentFeedback,
-        isZoomMeet: zuvyMentorSlotBooking.isZoomMeet,
-        zoomMeetingId: zuvyMentorSlotBooking.zoomMeetingId,
+        ...sessionColumns,
       })
       .from(zuvyMentorSlotBooking)
       .leftJoin(
@@ -807,6 +841,7 @@ export class AdminMentorSessionsService {
       intervals,
       meetingEvents,
       creditsByStudent,
+      rescheduleEvents,
     ] = await Promise.all([
       this.getParticipantAttendanceForBookings([row], now),
       db
@@ -862,23 +897,30 @@ export class AdminMentorSessionsService {
             )
         : Promise.resolve([]),
       this.getCreditsForStudents([row.studentId], now),
+      this.getRescheduleEvents(bookingId),
     ]);
+
+    const session = this.presentSession(
+      row,
+      {
+        recording: pickRecording(recordings),
+        attendance: attendanceByBooking.get(bookingId),
+        credit: creditsByStudent.get(String(row.studentId)),
+      },
+      now,
+    );
 
     const timeline = [
       row.bookedAt && { event: 'BOOKED', timestamp: row.bookedAt },
-      row.confirmedAt && { event: 'CONFIRMED', timestamp: row.confirmedAt },
-      row.rescheduleRequestedAt && {
-        event: 'RESCHEDULED',
-        timestamp: row.rescheduleRequestedAt,
-      },
-      row.cancelledAt && {
-        event: 'CANCELLED',
-        timestamp: row.cancelledAt,
-        metadata: {
-          cancelledBy: row.cancelledBy,
-          reason: row.cancellationReason,
+      // Every reschedule step, from the booking's notifications (the booking
+      // row keeps only the latest state). A request still waiting has no
+      // notification yet if it failed to send, so the row fills that in.
+      ...rescheduleEvents,
+      row.rescheduleRequestedAt &&
+        !rescheduleEvents.some((e) => e.event === 'RESCHEDULE_REQUESTED') && {
+          event: 'RESCHEDULE_REQUESTED',
+          timestamp: row.rescheduleRequestedAt,
         },
-      },
       ...intervals.flatMap((interval) => [
         // A leave stored before its join arrived has no join time yet.
         interval.joinedAt && {
@@ -897,7 +939,34 @@ export class AdminMentorSessionsService {
             : 'MEETING_ENDED',
         timestamp: event.timestamp,
       })),
+      // Only once Zoom says the meeting ended (status ABSENT).
+      session.mentorAttendance?.status === 'ABSENT' &&
+        row.slotEnd && {
+          event: 'MENTOR_DID_NOT_JOIN',
+          timestamp: row.slotEnd,
+        },
+      session.studentAttendance?.status === 'ABSENT' &&
+        row.slotEnd && {
+          event: 'STUDENT_DID_NOT_JOIN',
+          timestamp: row.slotEnd,
+        },
       row.completedAt && { event: 'COMPLETED', timestamp: row.completedAt },
+      row.cancelledAt && {
+        event: 'CANCELLED',
+        timestamp: row.cancelledAt,
+        metadata: {
+          // student | mentor | admin ("Cancelled by Ops" on screen)
+          cancelledBy: row.cancelledBy,
+          askedBy: row.cancellationAskedBy ?? null,
+          category: row.cancellationCategory ?? null,
+          reason: row.cancellationReason,
+        },
+      },
+      // A student never loses a credit when a session is cancelled.
+      row.cancelledAt && {
+        event: 'CREDIT_RETURNED',
+        timestamp: row.cancelledAt,
+      },
     ]
       .filter(Boolean)
       .sort(
@@ -908,39 +977,9 @@ export class AdminMentorSessionsService {
     return {
       status: 'success',
       data: {
-        bookingId: row.bookingId,
-        courseName: row.courseName ?? null,
-        batchName: row.batchName ?? null,
-        mentor: {
-          id: Number(row.mentorId),
-          name: row.mentorName ?? null,
-          email: row.mentorEmail ?? null,
-        },
-        student: {
-          id: Number(row.studentId),
-          name: row.studentName ?? null,
-          email: row.studentEmail ?? null,
-        },
-        slotStart: row.slotStart ?? null,
-        slotEnd: row.slotEnd ?? null,
-        status: row.status,
-        lifecycleState: row.lifecycleState,
-        rescheduleStatus: row.rescheduleStatus,
-        joinedAt: row.joinedAt,
-        leftAt: row.leftAt,
-        bookedAt: row.bookedAt,
-        cancelledAt: row.cancelledAt,
-        cancelledBy: row.cancelledBy,
-        cancellationReason: row.cancellationReason,
-        completedAt: row.completedAt,
-        mentorRating: row.mentorRating,
-        studentRating: row.studentRating,
-        mentorFeedback: row.mentorFeedback,
-        studentFeedback: row.studentFeedback,
-        ...attendanceByBooking.get(bookingId),
+        ...session,
         timeline,
         recordings,
-        ...this.toCreditFields(creditsByStudent.get(String(row.studentId))),
       },
     };
   }
@@ -1169,5 +1208,125 @@ export class AdminMentorSessionsService {
       creditsLeft: credit?.creditsLeft ?? null,
       nextEligibleDate: credit?.nextEligibleDate ?? null,
     };
+  }
+
+  /**
+   * One session as the list, export and detail return it. `row` has the
+   * sessionColumns plus ids, names, course, batch and slot times.
+   */
+  private presentSession(
+    row: any,
+    extra: {
+      recording: { status: string | null; url: string | null } | null;
+      attendance: ReturnType<typeof summarizeBookingAttendance> | undefined;
+      credit: CreditState | undefined;
+    },
+    now: Date,
+  ) {
+    const sessionStatus = sessionStatusOf(row);
+    const slotEnd = toDate(row.slotEnd);
+    const mentorAtt = extra.attendance?.mentorAttendance;
+    const studentAtt = extra.attendance?.studentAttendance;
+    const feedback = mentorFeedbackParts(row.mentorFeedback);
+    const recordingStatus = adminRecordingStatus(
+      {
+        sessionStatus,
+        slotEnd,
+        hasZoomMeeting: row.isZoomMeet !== false && !!row.zoomMeetingId,
+        recording: extra.recording,
+      },
+      now,
+    );
+
+    return {
+      bookingId: row.bookingId,
+      courseName: row.courseName ?? null,
+      batchName: row.batchName ?? null,
+      mentor: {
+        id: Number(row.mentorId),
+        name: row.mentorName ?? null,
+        email: row.mentorEmail ?? null,
+        removed: row.mentorRemoved === true,
+      },
+      student: {
+        id: Number(row.studentId),
+        name: row.studentName ?? null,
+        email: row.studentEmail ?? null,
+        removed: row.studentRemoved === true,
+      },
+      slotStart: row.slotStart ?? null,
+      slotEnd: row.slotEnd ?? null,
+      // upcoming | action_needed | completed | missed | cancelled
+      sessionStatus,
+      status: row.status,
+      lifecycleState: row.lifecycleState,
+      rescheduleStatus: row.rescheduleStatus,
+      meetingLink: joinLink(row.meetingLink),
+      // First join and last leave from the Zoom events; leave is null while
+      // the person is still in the call.
+      mentorJoinedAt:
+        mentorAtt?.joinedAt ?? toDate(row.bookingMentorJoinedAt) ?? null,
+      mentorLeftAt: mentorAtt?.leftAt ?? null,
+      studentJoinedAt:
+        studentAtt?.joinedAt ?? toDate(row.bookingStudentJoinedAt) ?? null,
+      studentLeftAt: studentAtt?.leftAt ?? null,
+      joinedAt: row.joinedAt,
+      leftAt: row.leftAt,
+      bookedAt: row.bookedAt,
+      cancelledAt: row.cancelledAt,
+      completedAt: row.completedAt,
+      cancelledBy: row.cancelledBy,
+      cancellationAskedBy: row.cancellationAskedBy ?? null,
+      cancellationCategory: row.cancellationCategory ?? null,
+      cancellationReason: row.cancellationReason,
+      mentorRating: row.mentorRating,
+      studentRating: row.studentRating,
+      mentorFeedback: row.mentorFeedback,
+      studentFeedback: row.studentFeedback,
+      mentorNotes: feedback.notes,
+      areasToImprove: feedback.areasToImprove,
+      recordingUrl:
+        recordingStatus === 'ready' ? (extra.recording?.url ?? null) : null,
+      // ready | processing | unavailable | not_applicable
+      recordingStatus,
+      ...this.toCreditFields(extra.credit),
+      ...extra.attendance,
+    };
+  }
+
+  /**
+   * Reschedule steps of one booking, from its notifications (each step
+   * notifies one or both people; the same step is listed once).
+   */
+  private async getRescheduleEvents(
+    bookingId: number,
+  ): Promise<Array<{ event: string; timestamp: Date }>> {
+    const rows = await db
+      .select({
+        type: zuvyNotifications.type,
+        createdAt: zuvyNotifications.createdAt,
+      })
+      .from(zuvyNotifications)
+      .where(
+        and(
+          eq(zuvyNotifications.referenceType, 'booking'),
+          eq(zuvyNotifications.referenceId, bookingId),
+          inArray(zuvyNotifications.type, Object.keys(RESCHEDULE_EVENTS)),
+        ),
+      )
+      .orderBy(asc(zuvyNotifications.createdAt), asc(zuvyNotifications.id));
+
+    const seen = new Set<string>();
+    const events: Array<{ event: string; timestamp: Date }> = [];
+    for (const r of rows) {
+      if (!r.createdAt) continue;
+      const at = new Date(r.createdAt);
+      // Both people's copies of one step are written in the same moment.
+      const key = `${r.type}@${Math.floor(at.getTime() / 1000)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      events.push({ event: RESCHEDULE_EVENTS[r.type], timestamp: at });
+    }
+    return events;
   }
 }

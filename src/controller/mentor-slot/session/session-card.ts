@@ -142,11 +142,11 @@ const blocked = (reason: ActionBlockReason): CardAction => ({
 });
 
 // Recording statuses the upload worker has finished with for good.
-const RECORDING_FAILED = new Set(['PERMANENT_FAILED']);
+export const RECORDING_FAILED = new Set(['PERMANENT_FAILED']);
 // How long after the end a session with no recording row yet still counts
 // as "processing": Zoom can take a while to hand the recording over (the
 // licence stays with the host for an hour for that reason).
-const RECORDING_GRACE_MS = 24 * 60 * MIN_MS;
+export const RECORDING_GRACE_MS = 24 * 60 * MIN_MS;
 
 export function buildSessionCard(
   input: SessionCardInput,

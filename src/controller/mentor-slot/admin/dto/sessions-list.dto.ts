@@ -13,9 +13,14 @@ import {
 } from 'class-validator';
 import { OverviewQueryDto } from './overview.dto';
 
-/** Status tabs: All / Upcoming / Completed / No-shows / Cancelled. */
+/**
+ * Status tabs: All / Upcoming / Action needed / Completed / No-shows /
+ * Cancelled. Each matches one session status (admin/session-status.ts);
+ * no_show is the tab for Missed sessions.
+ */
 export const SESSION_LIST_TABS = [
   'upcoming',
+  'action_needed',
   'completed',
   'no_show',
   'cancelled',

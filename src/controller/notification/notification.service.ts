@@ -8,7 +8,10 @@ import {
 } from '../../../drizzle/schema';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { NotificationType } from './notification.types';
-import { rescheduleRequestListMessage } from './notification-messages';
+import {
+  isAlertExpired,
+  rescheduleRequestListMessage,
+} from './notification-messages';
 
 @Injectable()
 export class NotificationService {
@@ -92,6 +95,9 @@ export class NotificationService {
           studentUserId: zuvyMentorSlotBooking.studentUserId,
           slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
           slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
+          status: zuvyMentorSlotBooking.status,
+          lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
+          rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
           referenceId: zuvyMentorSlotBooking.id,
         })
         .from(zuvyMentorSlotBooking)
@@ -133,8 +139,15 @@ export class NotificationService {
       });
     }
 
+    const now = new Date();
     const enrichedNotifications = notifications.map((notification) => {
-      const booking = bookingMap.get(notification.referenceId);
+      const booking =
+        notification.referenceType === 'booking'
+          ? bookingMap.get(notification.referenceId)
+          : undefined;
+      // An alert about something that is over (session started or done,
+      // request answered) shows as read, so stale banners and counts go away.
+      const expired = isAlertExpired(notification.type, booking, now);
 
       const mentorName = booking?.mentorName;
       const studentName = booking?.studentName;
@@ -203,6 +216,8 @@ export class NotificationService {
 
       return {
         ...notification,
+        isRead: notification.isRead || expired,
+        expired,
         message,
         studentName,
         mentorName,
@@ -212,17 +227,10 @@ export class NotificationService {
       };
     });
 
-    const unreadResult = await db
-      .select({
-        unread: sql<number>`
-        COUNT(*) FILTER (WHERE ${zuvyNotifications.isRead} = false)
-      `,
-      })
-      .from(zuvyNotifications)
-      .where(and(...filters));
-
     return {
-      unreadCount: Number(unreadResult[0].unread),
+      // Every notification of the user is loaded above, so this is the same
+      // count as before, minus the expired alerts.
+      unreadCount: enrichedNotifications.filter((n) => !n.isRead).length,
       total: enrichedNotifications.length,
       data: enrichedNotifications,
     };
