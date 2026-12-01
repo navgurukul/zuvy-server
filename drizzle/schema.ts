@@ -481,6 +481,9 @@ export const zuvyBootcampType = main.table('zuvy_bootcamp_type', {
     leaderboardEnabled: boolean('leaderboard_enabled')
     .default(false)
     .notNull(),
+  viewMentorship: boolean('view_mentorship')
+  .default(false)
+  .notNull(),
     
   createdAt: timestamp('created_at', {
     withTimezone: true,
@@ -2114,14 +2117,18 @@ export const zuvyPermissionsRoles = main.table('zuvy_permissions_roles', {
   permissionId: integer('permission_id').notNull().references(() => zuvyPermissions.id),
   roleId: integer('role_id').notNull().references(() => zuvyUserRoles.id),
   orgId: integer('org_id').references(() => zuvyOrganizations.id),
+  // NULL = organization-level assignment; set = assignment for that course only.
+  bootcampId: integer('bootcamp_id').references(() => zuvyBootcamps.id, { onDelete: 'cascade' }),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).defaultNow(),
 },
   (table) => ({
-    uniqRolePermission: unique("uniq_role_permission").on(
-      table.roleId,
-      table.permissionId
-    )
+    uniqRolePermission: uniqueIndex("uniq_role_permission")
+      .on(table.roleId, table.permissionId)
+      .where(sql`bootcamp_id IS NULL`),
+    uniqRolePermissionBootcamp: uniqueIndex("uniq_role_permission_bootcamp")
+      .on(table.roleId, table.permissionId, table.bootcampId)
+      .where(sql`bootcamp_id IS NOT NULL`),
   })
 );
 export const zuvyPermissionsRolesRelations = relations(zuvyPermissionsRoles, ({ many }) => ({
@@ -3126,6 +3133,56 @@ export const zuvyMentorSlotBooking = main.table(
   }),
 );
 
+/**
+ * One row per join→leave interval of a participant in a mentor booking's
+ * Zoom meeting, written from meeting.participant_joined / _left webhooks.
+ * A person who drops and rejoins gets several rows. joined_at is null only
+ * while a leave event has arrived before its join (out-of-order delivery);
+ * left_at is null while the participant is still in the meeting.
+ */
+export const zuvyMentorSessionAttendanceIntervals= main.table(
+  'zuvy_mentor_session_attendance_intervals',
+  {
+    id: serial('id').primaryKey().notNull(),
+
+    bookingId: integer('booking_id')
+      .notNull()
+      .references(() => zuvyMentorSlotBooking.id, {
+        onDelete: 'cascade',
+      }),
+
+    // MENTOR | STUDENT | UNMATCHED
+    participantRole: varchar('participant_role', {
+      length: 16,
+    }).notNull(),
+
+    zoomParticipantKey: text('zoom_participant_key').notNull(),
+
+    joinedAt: timestamp('joined_at', {
+      withTimezone: true,
+    }),
+
+    leftAt: timestamp('left_at', {
+      withTimezone: true,
+    }),
+
+    createdAt: timestamp('created_at', {
+      withTimezone: true,
+    }).defaultNow(),
+  },
+  (table) => ({
+    uniqInterval: unique('uniq_mentor_attendance_interval').on(
+      table.bookingId,
+      table.zoomParticipantKey,
+      table.joinedAt,
+    ),
+
+    bookingRoleIdx: index('idx_mentor_attendance_booking_role').on(
+      table.bookingId,
+      table.participantRole,
+    ),
+  }),
+);
 /* ============================================================================
    SESSION ATTENDANCE (from the Zoom participant report)
    One row per booking, written by MentorAttendanceJob after the session ends.
@@ -3644,3 +3701,24 @@ export const zuvyStudentCredentialsRelations = relations(
     }),
   }),
 );
+
+// One row per attempt to email the AFE Career Tours report (migration 0048).
+// A report covers finished tours from window_start (inclusive) to window_end
+// (exclusive, a Monday 9 AM India time); the next one starts where the last
+// sent one ended. The first starts at AFE_REPORT_START (else 1970-01-01, i.e.
+// everything so far). A partial unique index
+// allows one 'sending' or 'sent' row per window_start, so when several
+// servers run the hourly check at once, only one of them sends.
+export const zuvyAfeReportRuns = main.table('zuvy_afe_report_runs', {
+  id: serial('id').primaryKey().notNull(),
+  windowStart: timestamp('window_start', { withTimezone: true, mode: 'string' }).notNull(),
+  windowEnd: timestamp('window_end', { withTimezone: true, mode: 'string' }).notNull(),
+  status: varchar('status', { length: 20 }).notNull(), // sending | sent | failed
+  rowCount: integer('row_count'),
+  recipients: text('recipients'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+    .notNull()
+    .defaultNow(),
+  sentAt: timestamp('sent_at', { withTimezone: true, mode: 'string' }),
+});

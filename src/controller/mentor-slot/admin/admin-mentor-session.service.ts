@@ -424,6 +424,7 @@ export class AdminMentorSessionService {
           cancellationCategory?: string;
           askedBy?: 'mentor' | 'student' | 'ops';
         },
+    bootcampId?: number,
   ) {
     this.assertIsAdmin(user, 'cancel mentor sessions');
 
@@ -492,9 +493,14 @@ export class AdminMentorSessionService {
       'You can only cancel mentor sessions of your own organisation.',
     );
 
-    // Older bookings with no course on the booking or mentor profile have no
-    // course to check, so they are allowed.
-    if (session.bootcampId) {
+    if (bootcampId) {
+      await this.assertCourseHasMentorship(session.organizationId, bootcampId);
+      if (!session.bootcampId || Number(session.bootcampId) !== bootcampId) {
+        throw new NotFoundException(
+          'Booking does not belong to the selected course.',
+        );
+      }
+    } else if (session.bootcampId) {
       await this.assertCourseHasMentorship(
         session.organizationId,
         Number(session.bootcampId),

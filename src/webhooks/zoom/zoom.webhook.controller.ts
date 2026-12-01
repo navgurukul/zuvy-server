@@ -10,6 +10,11 @@ import { RecordingWorkerTriggerService } from '../../services/recording-worker/r
 import { RecordingWorkerService } from '../../services/recording-worker/recording-worker.service';
 import { AttendanceWorkerTriggerService } from '../../services/attendance-worker/attendance-worker-trigger.service';
 import { ZoomService } from '../../services/zoom/zoom.service';
+import {
+  MentorParticipantAttendanceService,
+  PARTICIPANT_JOINED_EVENT,
+  PARTICIPANT_LEFT_EVENT,
+} from './mentor-participant-attendance.service';
 import { MentorJoinService } from './mentor-join.service';
 
 const ATTENDANCE_JOB_INITIAL_DELAY_MS = 3 * 60 * 1000;
@@ -66,6 +71,7 @@ export class ZoomWebhookController {
     private readonly recordingWorkerService: RecordingWorkerService,
     private readonly attendanceWorkerTrigger: AttendanceWorkerTriggerService,
     private readonly zoomService: ZoomService,
+    private readonly mentorParticipantAttendance: MentorParticipantAttendanceService,
     private readonly mentorJoinService: MentorJoinService,
   ) {}
 
@@ -105,15 +111,21 @@ export class ZoomWebhookController {
     const meetingObjId = body?.payload?.object?.id?.toString() || '';
     const meetingObjUuid = body?.payload?.object?.uuid || '';
     const fileId = body?.payload?.object?.recording_files?.[0]?.id || '';
-    // Participant events for one meeting can share a timestamp; keep them apart.
-    const participantKey =
-      body?.payload?.object?.participant?.user_id ||
-      body?.payload?.object?.participant?.participant_uuid ||
-      '';
+
+    // Zoom sends no delivery id. Two participants can join the same meeting
+    // in the same second, so participant events also key on who and when —
+    // otherwise the second one would be dropped as a "duplicate" below.
+    const isParticipantEvent =
+      eventType === PARTICIPANT_JOINED_EVENT ||
+      eventType === PARTICIPANT_LEFT_EVENT;
+    const participant = body?.payload?.object?.participant;
+    const participantSuffix = isParticipantEvent
+      ? `_${participant?.participant_uuid || participant?.user_id || ''}_${participant?.join_time || participant?.leave_time || ''}`
+      : '';
 
     const eventId =
       body?.event_id ||
-      `${req.headers['x-zm-request-timestamp'] || Date.now()}_${eventType}_${meetingObjId}_${meetingObjUuid}_${fileId}${participantKey ? `_${participantKey}` : ''}`;
+      `${req.headers['x-zm-request-timestamp'] || Date.now()}_${eventType}_${meetingObjId}_${meetingObjUuid}_${fileId}${participantSuffix}`;
 
     this.logger.debug({
       msg: 'Zoom webhook rawBody diagnostics',
@@ -251,6 +263,35 @@ export class ZoomWebhookController {
         await db.execute(sql`
         UPDATE zuvy_zoom_webhook_events
         SET processing_status = 'PROCESSED'
+        WHERE event_id = ${eventId}
+          `);
+
+        return res.status(200).send();
+      }
+
+      // --------------------------------
+      // PARTICIPANT JOINED / LEFT — mentor booking attendance intervals.
+      // Non-mentor meetings (class sessions) are marked IGNORED.
+      // --------------------------------
+      if (isParticipantEvent) {
+        let outcome =
+          await this.mentorParticipantAttendance.handleParticipantEvent(
+            event,
+            body.payload,
+          );
+
+        // A join also sets the booking's first mentor / student join time,
+        // which the admin "Live now" panel and the session table read.
+        if (event === PARTICIPANT_JOINED_EVENT) {
+          const handled = await this.mentorJoinService.recordParticipantJoined(
+            body.payload,
+          );
+          if (handled) outcome = 'PROCESSED';
+        }
+
+        await db.execute(sql`
+        UPDATE zuvy_zoom_webhook_events
+        SET processing_status = ${outcome}
         WHERE event_id = ${eventId}
           `);
 
@@ -415,24 +456,6 @@ export class ZoomWebhookController {
         await db.execute(sql`
         UPDATE zuvy_zoom_webhook_events
         SET processing_status = 'PROCESSED'
-        WHERE event_id = ${eventId}
-          `);
-
-        return res.status(200).send();
-      }
-
-      // --------------------------------
-      // PARTICIPANT JOINED — first join time of the mentor / student on a
-      // mentor booking (admin "Live now" view). Class meetings are ignored.
-      // --------------------------------
-      if (event === 'meeting.participant_joined') {
-        const handled = await this.mentorJoinService.recordParticipantJoined(
-          body.payload,
-        );
-
-        await db.execute(sql`
-        UPDATE zuvy_zoom_webhook_events
-        SET processing_status = ${handled ? 'PROCESSED' : 'IGNORED'}
         WHERE event_id = ${eventId}
           `);
 
