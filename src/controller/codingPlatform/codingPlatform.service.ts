@@ -14,30 +14,97 @@ import { generateTemplates } from '../../helpers/index';
 import { generateCppTemplate } from '../../helpers/cpp/generateCpp';
 import { STATUS_CODES } from '../../helpers/index';
 import { helperVariable } from 'src/constants/helper';
+import { TestFilesService } from './test-files/test-files.service';
+import { TestFileError } from './test-files/test-files.errors';
+import {
+  formatForJavaStrict,
+  hintSamples,
+  inlineCase,
+  templateParameters,
+} from './test-files/test-files.format';
+import {
+  Judge0Error,
+  JudgeCase,
+  rapidApiJudge0,
+  RunOptions,
+  runOnJudge0,
+  truncateText,
+} from './judge0';
 
 // Difficulty Points Mapping
 let { ACCEPTED, SUBMIT, RUN, WAIT_API_RESPONSE } = helperVariable;
 const { RAPID_BASE_URL, RAPID_API_KEY, RAPID_HOST } = process.env; // INPORTING env VALUSE ZUVY_CONTENT
 
+/**
+ * What a student sees of an uploaded (hidden) test's result: pass or fail,
+ * time and memory, and the compile output on a compilation error. Never its
+ * input, expected output or the program's output.
+ */
+function hiddenResult(entry: any) {
+  return {
+    name: entry.testName,
+    testName: entry.testName,
+    hidden: true,
+    status: entry.status,
+    time: entry.time,
+    memory: entry.memory,
+    ...(entry.compileOutput ? { compileOutput: entry.compileOutput } : {}),
+  };
+}
+
 @Injectable()
 export class CodingPlatformService {
+  private readonly judge0 = rapidApiJudge0();
+  private batchSizeLookup: Promise<number> | null = null;
+
+  constructor(private readonly testFiles: TestFilesService) {}
+
   formatForJavaStrict(jsData) {
-    if (Array.isArray(jsData)) {
-      return `[${jsData.map((item) => this.formatForJavaStrict(item)).join(',')}]`;
-    } else if (typeof jsData === 'object' && jsData !== null) {
-      if (Object.keys(jsData).length === 0) return `{}`;
-      return `${Object.entries(jsData)
-        .map(([key, value]) => `"${key}":${this.formatForJavaStrict(value)}`)
-        .join(',')}`;
-    } else {
-      return jsData;
-    }
+    return formatForJavaStrict(jsData);
   }
 
+  /** Judge0's batch size: JUDGE0_MAX_BATCH_SIZE, else GET /config_info (asked once), else 20. */
+  private maxBatchSize(): Promise<number> {
+    if (!this.batchSizeLookup) {
+      const fromEnv = Number(process.env.JUDGE0_MAX_BATCH_SIZE);
+      this.batchSizeLookup =
+        Number.isInteger(fromEnv) && fromEnv > 0
+          ? Promise.resolve(fromEnv)
+          : this.judge0
+              .configInfo()
+              .then((info) => {
+                const size = Number(info?.max_submission_batch_size);
+                return Number.isInteger(size) && size > 0 ? size : 20;
+              })
+              .catch(() => 20);
+    }
+    return this.batchSizeLookup;
+  }
+
+  private async judgeOptions(): Promise<RunOptions> {
+    const batchMb = Number(process.env.JUDGE0_MAX_BATCH_MB);
+    const parallel = Number(process.env.JUDGE0_PARALLEL_BATCHES);
+    return {
+      maxBatchSize: await this.maxBatchSize(),
+      maxBatchBytes:
+        (Number.isFinite(batchMb) && batchMb > 0 ? batchMb : 8) * 1024 * 1024,
+      parallelBatches:
+        Number.isInteger(parallel) && parallel > 0 ? parallel : 2,
+      pollIntervalMs: 500,
+      pollAttempts: 30,
+    };
+  }
+
+  /**
+   * Runs the code on ALL of the question's tests, on Run and on Submit: the
+   * inline tests and the uploaded tests of the active version (read from
+   * memory, not S3, after the first load on each server). Students see pass or
+   * fail for every test, so they know before submitting that one fails
+   * (docs/test-case-upload.md, "Judging").
+   */
   async submitCodeBatch(
     sourceCode: SubmitCodeDto,
     codingOutsourseId: number,
-    action: string,
   ): Promise<any> {
     const [error, question] = await this.getCodingQuestion(
       codingOutsourseId,
@@ -47,12 +114,11 @@ export class CodingPlatformService {
     if (error) {
       return [error];
     }
-    let testCasesArray = question.data.testCases;
-    if (
-      !testCasesArray ||
-      !Array.isArray(testCasesArray) ||
-      testCasesArray.length === 0
-    ) {
+    const testCasesArray = Array.isArray(question.data.testCases)
+      ? question.data.testCases
+      : [];
+    const testSetId = question.data.activeTestSetId ?? null;
+    if (testCasesArray.length === 0 && !testSetId) {
       return [
         {
           statusCode: STATUS_CODES.BAD_REQUEST,
@@ -61,160 +127,63 @@ export class CodingPlatformService {
       ];
     }
 
-    const preparedSubmissions = testCasesArray.map((testCase) => {
-      // Process inputs based on their data types
-      const input = testCase.inputs.map((input) => {
-        switch (input.parameterType) {
-          case 'int':
-          case 'float':
-          case 'double':
-          case 'str':
-          case 'bool':
-            return input.parameterValue.toString(); // Convert to string
-          case 'arrayOfnum':
-          case 'arrayOfStr':
-          case 'object':
-          case 'jsonType':
-            return sourceCode.languageId == 96
-              ? this.formatForJavaStrict(input.parameterValue)
-              : JSON.stringify(input.parameterValue);
-          default:
-            throw new Error(`Unsupported input type: ${input.parameterType}`);
-        }
-      });
-
-      // Process expected output based on its data type
-      const output = (() => {
-        switch (testCase.expectedOutput.parameterType) {
-          case 'int':
-          case 'float':
-          case 'double':
-          case 'str':
-          case 'bool':
-            return testCase.expectedOutput.parameterValue.toString();
-          case 'arrayOfnum':
-          case 'arrayOfStr':
-          case 'jsonType':
-          case 'object':
-            return sourceCode.languageId == 96
-              ? this.formatForJavaStrict(testCase.expectedOutput.parameterValue)
-              : JSON.stringify(testCase.expectedOutput.parameterValue);
-          default:
-            throw new Error(
-              `Unsupported output type: ${testCase.expectedOutput.parameterType}`,
-            );
-        }
-      })();
-      // Join inputs with newlines and encode in base64
-      const stdinput = input.join('\n');
-      const encodedStdInput = Buffer.from(stdinput).toString('base64');
-
-      // Encode expected output in base64
-      const encodedStdOutput = Buffer.from(output).toString('base64');
-
-      return {
-        language_id: sourceCode.languageId,
-        source_code: sourceCode.sourceCode,
-        stdin: encodedStdInput,
-        expected_output: encodedStdOutput,
-      };
-    });
-    const options = {
-      method: 'POST',
-      url: `${RAPID_BASE_URL}/submissions/batch?base64_encoded=true&wait=true`,
-
-      headers: {
-        'content-type': 'application/json',
-        'X-RapidAPI-Key': RAPID_API_KEY,
-        'X-RapidAPI-Host': RAPID_HOST,
-      },
-      data: {
-        submissions: preparedSubmissions,
-      },
-    };
-
     try {
-      const response = await axios.request(options);
-
-      const tokens = response.data?.map((submission) => submission.token);
-      if (!tokens || tokens.length === 0) {
-        return [
-          {
-            statusCode: STATUS_CODES.BAD_REQUEST,
-            message: 'Failed to create code execution submissions',
-          },
-        ];
+      const languageId = sourceCode.languageId;
+      const cases: (JudgeCase & { testcastId?: number; testName?: string })[] =
+        testCasesArray.map((testCase) => ({
+          ...inlineCase(testCase, languageId),
+          hidden: false,
+          testcastId: testCase.id,
+        }));
+      if (testSetId) {
+        const files = await this.testFiles.judgeCases(testSetId, languageId);
+        for (const file of files) {
+          cases.push({
+            stdin: file.stdin,
+            expected: file.expected,
+            hidden: true,
+            testName: file.name,
+          });
+        }
       }
 
-      let submissionInfo: any[] = [];
-      const MAX_ATTEMPTS = 30; // 30 attempts * 500ms = 15 seconds max polling deadline
-      let attempts = 0;
-
-      do {
-        attempts++;
-        if (attempts > MAX_ATTEMPTS) {
-          Logger.warn(
-            `submitCodeBatch polling timed out after ${MAX_ATTEMPTS} attempts for tokens: ${tokens.join(',')}`,
-          );
-          return [
-            {
-              statusCode: STATUS_CODES.BAD_REQUEST,
-              message: 'Code execution timed out. Please try again.',
-            },
-          ];
-        }
-
-        const getRes = await axios.request({
-          method: 'GET',
-          url: `${RAPID_BASE_URL}/submissions/batch`,
-          params: {
-            tokens: tokens.join(','),
-            base64_encoded: false,
-            fields: [
-              'token',
-              'status_id',
-              'status',
-              'stdout',
-              'stderr',
-              'compile_output',
-              'time',
-              'memory',
-              'language_id',
-              'stdin',
-              'expected_output',
-            ].join(','),
-          },
-          headers: {
-            'X-RapidAPI-Key': RAPID_API_KEY,
-            'X-RapidAPI-Host': RAPID_HOST,
-          },
-        });
-
-        submissionInfo = getRes.data.submissions ?? getRes.data;
-        if (
-          Array.isArray(submissionInfo) &&
-          submissionInfo.some((s) => s.status_id < 3)
-        ) {
-          await new Promise((r) => setTimeout(r, 500));
-        }
-      } while (
-        Array.isArray(submissionInfo) &&
-        submissionInfo.some((s) => s.status_id < 3)
+      const results = await runOnJudge0(
+        this.judge0,
+        sourceCode.sourceCode,
+        languageId,
+        cases,
+        await this.judgeOptions(),
       );
 
-      const testSubmission = testCasesArray?.map((testCase, index) => {
+      const testSubmission = cases.map((testCase, index) => {
+        const result = results[index];
+        if (testCase.hidden) {
+          // Hidden tests never return their input, expected output or stdout.
+          return {
+            testcastId: null,
+            testSetId,
+            testName: testCase.testName,
+            hidden: true,
+            status: result.status,
+            token: result.token,
+            memory: result.memory,
+            time: result.time,
+            compileOutput: result.compileOutput ?? null,
+            languageId,
+          };
+        }
         return {
-          testcastId: testCase?.id,
-          status: submissionInfo[index]?.status?.description,
-          token: submissionInfo[index]?.token,
-          stdout: submissionInfo[index]?.stdout,
-          stderr: submissionInfo[index]?.stderr,
-          memory: submissionInfo[index]?.memory,
-          compileOutput: submissionInfo[index]?.compile_output,
-          time: submissionInfo[index]?.time,
-          stdIn: submissionInfo[index]?.stdin,
-          languageId: submissionInfo[index]?.language_id,
-          expectedOutput: submissionInfo[index]?.expected_output,
+          testcastId: testCase.testcastId,
+          status: result.status,
+          token: result.token,
+          stdout: result.stdout ?? null,
+          stderr: result.stderr ?? null,
+          memory: result.memory,
+          compileOutput: result.compileOutput ?? null,
+          time: result.time,
+          stdIn: truncateText(testCase.stdin),
+          languageId,
+          expectedOutput: truncateText(testCase.expected),
         };
       });
 
@@ -227,6 +196,9 @@ export class CodingPlatformService {
         },
       ];
     } catch (error) {
+      if (!(error instanceof Judge0Error)) {
+        Logger.error(`submitCodeBatch failed: ${error?.message}`);
+      }
       return [{ statusCode: STATUS_CODES.BAD_REQUEST, message: error.message }];
     }
   }
@@ -246,10 +218,10 @@ export class CodingPlatformService {
           { statusCode: STATUS_CODES.BAD_REQUEST, message: 'Invalid action' },
         ];
       }
-      let [err, testcasesSubmission] = await this.submitCodeBatch(
+      // Run and Submit execute the same tests: all of them.
+      const [err, testcasesSubmission] = await this.submitCodeBatch(
         sourceCode,
         questionId,
-        action,
       );
       if (err) {
         return [err];
@@ -332,7 +304,9 @@ export class CodingPlatformService {
           {
             statusCode: STATUS_CODES.OK,
             message: `${action} ${testcasesSubmission.data[0].status}`,
-            data: testcasesSubmission.data,
+            data: testcasesSubmission.data.map((entry) =>
+              entry.hidden ? hiddenResult(entry) : entry,
+            ),
           },
         ];
       }
@@ -353,15 +327,19 @@ export class CodingPlatformService {
         .values(insertValues)
         .returning();
 
+      // stdout/stderr arrive cut to 8 KB; uploaded (hidden) tests store only
+      // their status, time and memory, keyed by version and test name.
       let testcasesSubmissionInsert = testcasesSubmission.data.map(
         (testcase) => {
           return {
             submissionId: practiceSubmission[0].id,
             testcastId: testcase.testcastId,
+            testSetId: testcase.testSetId ?? null,
+            testName: testcase.testName ?? null,
             status: testcase.status,
             token: testcase.token,
-            stdout: testcase.stdout,
-            stderr: testcase.stderr,
+            stdout: testcase.stdout ?? null,
+            stderr: testcase.stderr ?? null,
             memory: testcase.memory,
             time: testcase.time,
             compileOutput: testcase.compileOutput,
@@ -381,7 +359,11 @@ export class CodingPlatformService {
           {
             statusCode: STATUS_CODES.OK,
             message: `${action} ${testcasesSubmission.data[0].status}`,
-            data: testcasesSubmissionInsert,
+            data: testcasesSubmissionInsert.map((row, index) =>
+              testcasesSubmission.data[index].hidden
+                ? { submissionId: row.submissionId, ...hiddenResult(row) }
+                : row,
+            ),
           },
         ];
       } else {
@@ -475,9 +457,12 @@ export class CodingPlatformService {
             languageId: Number(practiceCode.programLangId),
           }),
           questionDetail: practiceCode.questionDetail,
+          // Removing languageId from TestCasesSubmission; results of uploaded
+          // tests (testSetId set, testCases null) are marked hidden.
           TestCasesSubmission: practiceCode.TestCasesSubmission?.map(
-            ({ languageId, ...rest }) => rest,
-          ), // Removing languageId from TestCasesSubmission
+            ({ languageId, ...rest }) =>
+              rest.testSetId ? { ...rest, hidden: true } : rest,
+          ),
         };
 
         return [
@@ -607,18 +592,23 @@ export class CodingPlatformService {
         .insert(zuvyCodingQuestions)
         .values(questionData)
         .returning();
-      let testCaseAndExpectedOutput = [];
-      for (let i = 0; i < testCases.length; i++) {
+      // Inline tests are optional: a question's tests may all be uploaded as
+      // files afterwards (an upload session declares the parameters).
+      const testCaseAndExpectedOutput = [];
+      for (let i = 0; i < (testCases ?? []).length; i++) {
         testCaseAndExpectedOutput.push({
           questionId: question[0].id,
           inputs: testCases[i].inputs,
           expectedOutput: testCases[i].expectedOutput,
         });
       }
-      let TestCases = await db
-        .insert(zuvyTestCases)
-        .values(testCaseAndExpectedOutput)
-        .returning();
+      const TestCases =
+        testCaseAndExpectedOutput.length > 0
+          ? await db
+              .insert(zuvyTestCases)
+              .values(testCaseAndExpectedOutput)
+              .returning()
+          : [];
       // return [null,{...question[0], TestCases}];
       return [
         null,
@@ -661,10 +651,19 @@ export class CodingPlatformService {
         ];
       }
 
-      if (!Array.isArray(testCases) || testCases.length < 2) {
+      // testCases left out: the inline tests stay as they are. Sent: they
+      // replace the inline tests; at least 2, unless the question has uploaded
+      // tests (then any number, even none).
+      const changesInlineTests = testCases !== undefined;
+      if (
+        changesInlineTests &&
+        (!Array.isArray(testCases) ||
+          (testCases.length < 2 && !before.activeTestSetId))
+      ) {
         return [
           {
-            message: 'Test case should be minimum 2',
+            message:
+              'Test case should be minimum 2 (or upload the test cases as files)',
             statusCode: STATUS_CODES.BAD_REQUEST,
           },
         ];
@@ -681,6 +680,9 @@ export class CodingPlatformService {
             ),
           )
           .returning();
+        if (!changesInlineTests) {
+          return { question, testCases: undefined };
+        }
 
         let missingIdElements = testCases.filter(
           (element) => !element.hasOwnProperty('id'),
@@ -724,6 +726,9 @@ export class CodingPlatformService {
         if (updateErr) {
           throw new Error(updateErr.message);
         }
+        // Uploaded tests were cleaned with the current parameters: refuse a
+        // change to them (rolls the whole update back).
+        await this.testFiles.assertSignatureKept(id, tx);
 
         return {
           question,
@@ -741,6 +746,9 @@ export class CodingPlatformService {
         },
       ];
     } catch (error) {
+      if (error instanceof TestFileError) {
+        return [{ message: error.message, statusCode: STATUS_CODES.CONFLICT }];
+      }
       Logger.error(JSON.stringify(error));
       return [{ message: error.message, statusCode: STATUS_CODES.BAD_REQUEST }];
     }
@@ -822,6 +830,7 @@ export class CodingPlatformService {
           content: true,
           tagId: true,
           createdAt: true,
+          activeTestSetId: true,
         },
         with: {
           testCases: {
@@ -840,16 +849,44 @@ export class CodingPlatformService {
       }
 
       if (withTemplate) {
-        let [errorGenerateTemplate, templates] = await generateTemplates(
-          question[0].title,
-          question[0].testCases[0].inputs,
-          question[0].testCases[0].expectedOutput?.parameterType,
-          question[0].testCases,
-        );
-        if (errorGenerateTemplate) {
-          return [errorGenerateTemplate];
+        const activeTestSetId = question[0].activeTestSetId;
+        // Uploaded tests with decimals make the C++ starter code use double.
+        const hints = await this.testFiles.numericHints(activeTestSetId);
+        // The starter code follows the first inline test; a question whose
+        // tests are all uploaded follows the signature declared for them.
+        let parameters = null;
+        let returnType = null;
+        let samples = [];
+        if (question[0].testCases.length > 0) {
+          parameters = question[0].testCases[0].inputs;
+          returnType = question[0].testCases[0].expectedOutput?.parameterType;
+          samples = [...question[0].testCases, ...hintSamples(hints)];
+        } else if (activeTestSetId) {
+          const set = await this.testFiles.testSet(activeTestSetId);
+          parameters = templateParameters(set.signature);
+          returnType = set.signature.output;
+          samples = hintSamples(hints);
         }
-        question[0]['templates'] = templates;
+        if (parameters) {
+          const [errorGenerateTemplate, templates] = await generateTemplates(
+            question[0].title,
+            parameters,
+            returnType,
+            samples,
+          );
+          if (errorGenerateTemplate) {
+            return [errorGenerateTemplate];
+          }
+          question[0]['templates'] = templates;
+        } else {
+          question[0]['templates'] = null; // no tests yet
+        }
+        // Uploaded tests are hidden: only their number is shown.
+        const counts = await this.testFiles.hiddenTestCounts([question[0].id]);
+        question[0]['hiddenTestCount'] = counts.get(question[0].id) ?? 0;
+        // Load the uploaded tests into this server's memory now, so the
+        // student's first Run doesn't wait for S3.
+        void this.testFiles.prefetch(activeTestSetId);
       }
       return [
         null,
@@ -909,13 +946,33 @@ export class CodingPlatformService {
         .where(eq(zuvyTestCases.questionId, questionId));
 
       const totalTestCases = Number(countResult[0]?.count || 0);
-      if (totalTestCases <= 2) {
+      const [questionRow] = await db
+        .select({ activeTestSetId: zuvyCodingQuestions.activeTestSetId })
+        .from(zuvyCodingQuestions)
+        .where(eq(zuvyCodingQuestions.id, questionId))
+        .limit(1);
+      // At least 2 inline tests, unless the question has uploaded tests.
+      if (totalTestCases <= 2 && !questionRow?.activeTestSetId) {
         return [
           {
             message: 'Test case should be minimum 2, cannot delete further',
             statusCode: STATUS_CODES.BAD_REQUEST,
           },
         ];
+      }
+      // Deleting the first test must not change the parameters uploaded tests rely on.
+      try {
+        await this.testFiles.assertSignatureKept(questionId, undefined, id);
+      } catch (signatureError) {
+        if (signatureError instanceof TestFileError) {
+          return [
+            {
+              message: signatureError.message,
+              statusCode: STATUS_CODES.CONFLICT,
+            },
+          ];
+        }
+        throw signatureError;
       }
 
       let data = await db
@@ -941,10 +998,16 @@ export class CodingPlatformService {
     try {
       const { inputs, expectedOutput } = updateTestCaseDto;
       let insertTestcase: any = { questionId, inputs, expectedOutput };
-      const testCase = await db
-        .insert(zuvyTestCases)
-        .values(insertTestcase)
-        .returning();
+      const testCase = await db.transaction(async (tx) => {
+        const rows = await tx
+          .insert(zuvyTestCases)
+          .values(insertTestcase)
+          .returning();
+        // The first inline test of a question with uploaded tests must use
+        // the same parameters (rolls the insert back otherwise).
+        await this.testFiles.assertSignatureKept(questionId, tx);
+        return rows;
+      });
       return [
         null,
         {
@@ -954,6 +1017,9 @@ export class CodingPlatformService {
         },
       ];
     } catch (error) {
+      if (error instanceof TestFileError) {
+        return [{ message: error.message, statusCode: STATUS_CODES.CONFLICT }];
+      }
       return [{ message: error.message, statusCode: STATUS_CODES.BAD_REQUEST }];
     }
   }
@@ -1045,11 +1111,17 @@ export class CodingPlatformService {
         }
       }
 
+      const data = {
+        ...sub,
+        TestCasesSubmission: sub.TestCasesSubmission?.map((row) =>
+          row.testSetId ? { ...row, hidden: true } : row,
+        ),
+      };
       return [
         null,
         {
           message: 'All submission by submission id',
-          data: sub,
+          data,
           statusCode: STATUS_CODES.OK,
         },
       ];

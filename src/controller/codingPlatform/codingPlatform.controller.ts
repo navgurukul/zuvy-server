@@ -13,6 +13,8 @@ import {
   Res,
   UseGuards,
   UseInterceptors,
+  Headers,
+  Logger,
 } from '@nestjs/common';
 import { CodingPlatformService } from './codingPlatform.service';
 import {
@@ -20,13 +22,19 @@ import {
   ApiOperation,
   ApiQuery,
   ApiBearerAuth,
+  ApiConsumes,
+  ApiHeader,
 } from '@nestjs/swagger';
 import {
   SubmitCodeDto,
   CreateProblemDto,
   updateProblemDto,
   TestCaseDto,
+  CreateTestUploadDto,
+  CommitTestUploadDto,
 } from './dto/codingPlatform.dto';
+import { TestFilesService } from './test-files/test-files.service';
+import { errorBody, TestFileError } from './test-files/test-files.errors';
 import { ErrorResponse, SuccessResponse } from 'src/errorHandler/handler';
 import { STATUS_CODES } from 'src/helpers/index';
 import { Response } from 'express';
@@ -49,7 +57,32 @@ import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-actio
 @ApiBearerAuth('JWT-auth')
 @UseInterceptors(TrackActionInterceptor)
 export class CodingPlatformController {
-  constructor(private codingPlatformService: CodingPlatformService) {}
+  constructor(
+    private codingPlatformService: CodingPlatformService,
+    private testFilesService: TestFilesService,
+  ) {}
+
+  /** Sends a test-files result, or its error with errorCode/details. */
+  private async sendTestFiles(
+    res: Response,
+    code: number,
+    message: string,
+    run: () => Promise<any>,
+  ) {
+    try {
+      const data = await run();
+      return new SuccessResponse(message, code, data).send(res);
+    } catch (error) {
+      if (error instanceof TestFileError) {
+        return res.status(error.status).json(errorBody(error));
+      }
+      Logger.error(`test files: ${error?.stack ?? error}`);
+      return ErrorResponse.BadRequestException(
+        'Something went wrong while handling the test files; try again',
+        STATUS_CODES.INTERNAL_SERVER_ERROR,
+      ).send(res);
+    }
+  }
 
   @Post('/practicecode/questionId/:questionId')
   @ApiOperation({ summary: 'Submiting the coding question' })
@@ -259,7 +292,11 @@ export class CodingPlatformController {
           orgId,
         );
       if (err) {
-        return ErrorResponse.BadRequestException(err.message).send(res);
+        // 409: the change would break the question's uploaded tests.
+        return ErrorResponse.BadRequestException(
+          err.message,
+          err.statusCode === STATUS_CODES.CONFLICT ? err.statusCode : undefined,
+        ).send(res);
       }
       return new SuccessResponse(
         success.message,
@@ -327,7 +364,11 @@ export class CodingPlatformController {
       const [err, success] =
         await this.codingPlatformService.deleteCodingTestcase(id);
       if (err) {
-        return ErrorResponse.BadRequestException(err.message).send(res);
+        // 409: deleting it would break the question's uploaded tests.
+        return ErrorResponse.BadRequestException(
+          err.message,
+          err.statusCode === STATUS_CODES.CONFLICT ? err.statusCode : undefined,
+        ).send(res);
       }
       return new SuccessResponse(
         success.message,
@@ -386,7 +427,11 @@ export class CodingPlatformController {
         updateTestCaseDto,
       );
       if (err) {
-        return ErrorResponse.BadRequestException(err.message).send(res);
+        // 409: its parameters differ from the question's uploaded tests.
+        return ErrorResponse.BadRequestException(
+          err.message,
+          err.statusCode === STATUS_CODES.CONFLICT ? err.statusCode : undefined,
+        ).send(res);
       }
       return new SuccessResponse(
         success.message,
@@ -461,5 +506,165 @@ export class CodingPlatformController {
     } catch (error) {
       return ErrorResponse.BadRequestException(error.message).send(res);
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // Uploaded (big, hidden) test files: each file is uploaded on its own into
+  // an upload session, then a commit publishes the set as a new version.
+  // docs/test-case-upload.md, "API contract".
+
+  @Post('/:orgId/questions/:questionId/test-uploads')
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary:
+      'Start an upload session: declare the parameter names and types, the output type and the number of tests',
+  })
+  @ApiBearerAuth('JWT-auth')
+  async createTestUpload(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Body() body: CreateTestUploadDto,
+    @Req() req,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(
+      res,
+      STATUS_CODES.CREATED,
+      'Upload session created',
+      () =>
+        this.testFilesService.createSession(
+          orgId,
+          questionId,
+          req.user[0].id,
+          body,
+        ),
+    );
+  }
+
+  @Put('/:orgId/questions/:questionId/test-uploads/:uploadId/files/:fileName')
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary:
+      'Upload one test file (01.in / 01.out) as raw bytes, ideally gzipped (Content-Encoding: gzip)',
+  })
+  @ApiConsumes('application/octet-stream')
+  @ApiHeader({
+    name: 'X-Content-SHA256',
+    required: false,
+    description: 'Hex SHA-256 of the original file before compression',
+  })
+  @ApiBearerAuth('JWT-auth')
+  async uploadTestFile(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Param('uploadId') uploadId: string,
+    @Param('fileName') fileName: string,
+    @Headers('x-content-sha256') checksum: string,
+    @Req() req,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'File uploaded', () =>
+      this.testFilesService.uploadFile(
+        orgId,
+        questionId,
+        uploadId,
+        fileName,
+        req.body,
+        checksum,
+      ),
+    );
+  }
+
+  @Delete(
+    '/:orgId/questions/:questionId/test-uploads/:uploadId/files/:fileName',
+  )
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({ summary: 'Remove one file from an upload session' })
+  @ApiBearerAuth('JWT-auth')
+  async deleteTestFile(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Param('uploadId') uploadId: string,
+    @Param('fileName') fileName: string,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'File removed', () =>
+      this.testFilesService.deleteFile(orgId, questionId, uploadId, fileName),
+    );
+  }
+
+  @Get('/:orgId/questions/:questionId/test-uploads/:uploadId')
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({ summary: 'Read an upload session (to resume it)' })
+  @ApiBearerAuth('JWT-auth')
+  async getTestUpload(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Param('uploadId') uploadId: string,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'Upload session', () =>
+      this.testFilesService.getSession(orgId, questionId, uploadId),
+    );
+  }
+
+  @Post('/:orgId/questions/:questionId/test-uploads/:uploadId/commit')
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary: 'Check the uploaded files and publish them as a new version',
+  })
+  @ApiBearerAuth('JWT-auth')
+  @TrackAction({
+    action: 'edit_codingquestion',
+    resourceType: 'codingQuestion',
+    displayType: 'a coding problem',
+    permissionName: 'editCodingQuestion',
+    getResourceName: (_result, params) =>
+      params?.questionId
+        ? `uploaded tests of question #${params.questionId}`
+        : 'uploaded tests',
+  })
+  async commitTestUpload(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Param('uploadId') uploadId: string,
+    @Body() body: CommitTestUploadDto,
+    @Req() req,
+    @Res() res: Response,
+  ) {
+    try {
+      const { created, result } = await this.testFilesService.commit(
+        orgId,
+        questionId,
+        uploadId,
+        req.user[0].id,
+        body,
+      );
+      return new SuccessResponse(
+        created ? 'Tests published' : 'Tests were already published',
+        created ? STATUS_CODES.CREATED : STATUS_CODES.OK,
+        result,
+      ).send(res);
+    } catch (error) {
+      return this.sendTestFiles(res, STATUS_CODES.OK, '', () =>
+        Promise.reject(error),
+      );
+    }
+  }
+
+  @Get('/:orgId/questions/:questionId/test-sets/active')
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary: "The question's published uploaded tests (names, sizes, previews)",
+  })
+  @ApiBearerAuth('JWT-auth')
+  async getActiveTestSet(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'Active test set', () =>
+      this.testFilesService.activeSet(orgId, questionId),
+    );
   }
 }

@@ -25,6 +25,8 @@ import {
   numeric,
   primaryKey,
   decimal,
+  uuid,
+  AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 // import { users } from './users'; // Import the 'users' module
 
@@ -1897,6 +1899,12 @@ export const zuvyCodingQuestions = main.table("zuvy_coding_questions", {
     onUpdate: 'cascade',
     onDelete: 'cascade'
   }).notNull(),
+  // The published version of the question's uploaded (hidden) tests that
+  // Submit judges; NULL = none (migration 0049).
+  activeTestSetId: integer('active_test_set_id').references(
+    (): AnyPgColumn => zuvyCodingTestSets.id,
+    { onDelete: 'set null' },
+  ),
 }, (table) => ({
   // perf: question list/search endpoints filter by orgId and tagId.
   orgIdIdx: index('zuvy_coding_questions_org_id_idx').on(table.orgId),
@@ -1945,7 +1953,14 @@ export const zuvyTestCasesSubmission = main.table("zuvy_test_cases_submission", 
   time: numeric("time"),
   stderr: text("stderr"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: 'string' }).defaultNow(),
-  version: varchar('version', { length: 10 })
+  version: varchar('version', { length: 10 }),
+  // Results of uploaded (hidden) tests: the version and test name judged;
+  // testcastId stays NULL for them (migration 0049).
+  testSetId: integer('test_set_id').references(
+    (): AnyPgColumn => zuvyCodingTestSets.id,
+    { onDelete: 'set null' },
+  ),
+  testName: varchar('test_name', { length: 64 }),
 });
 
 export const zuvyTestCasesSubmissionRelation = relations(zuvyTestCasesSubmission, ({ one, many }) => ({
@@ -3577,4 +3592,63 @@ export const zuvyAfeReportRuns = main.table('zuvy_afe_report_runs', {
     .notNull()
     .defaultNow(),
   sentAt: timestamp('sent_at', { withTimezone: true, mode: 'string' }),
+});
+
+// Uploaded (hidden) tests of a coding question (migration 0049,
+// docs/test-case-upload.md). The files live in S3 under
+// coding-tests/blobs/<sha256>.gz; these tables hold metadata only.
+//
+// One row per published version; never updated after insert, so a running
+// Submit keeps judging the version it started with.
+export const zuvyCodingTestSets = main.table('zuvy_coding_test_sets', {
+  id: serial('id').primaryKey().notNull(),
+  questionId: integer('question_id')
+    .notNull()
+    .references(() => zuvyCodingQuestions.id, { onDelete: 'cascade' }),
+  version: integer('version').notNull(),
+  // [{ name, in: { sha256, bytes, preview }, out: { sha256, bytes, preview } }], in run order
+  tests: jsonb('tests').notNull(),
+  testCount: integer('test_count').notNull(),
+  totalBytes: bigint('total_bytes', { mode: 'number' }).notNull(),
+  // { inputs: [{ name, type }], output } the files were cleaned with
+  signature: jsonb('signature').notNull(),
+  // { <parameter name> | '$return': 'double' } for the C++ starter code
+  numericHints: jsonb('numeric_hints'),
+  uploadId: uuid('upload_id').notNull(),
+  createdBy: bigint('created_by', { mode: 'number' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+    .notNull()
+    .defaultNow(),
+}, (table) => ({
+  questionVersionUnique: unique('zuvy_coding_test_sets_question_version_unique').on(
+    table.questionId,
+    table.version,
+  ),
+  uploadUnique: unique('zuvy_coding_test_sets_upload_unique').on(table.uploadId),
+}));
+
+// One row per upload session: files are added one request at a time, then a
+// commit turns the session into a test set. Open sessions expire (daily cleanup).
+export const zuvyCodingTestUploads = main.table('zuvy_coding_test_uploads', {
+  id: uuid('id').primaryKey().notNull(),
+  questionId: integer('question_id')
+    .notNull()
+    .references(() => zuvyCodingQuestions.id, { onDelete: 'cascade' }),
+  baseVersion: integer('base_version'),
+  // { inputs: [{ name, type }], output } as the admin declared them
+  signature: jsonb('signature').notNull(),
+  // How many tests the admin said they will upload (checked at commit)
+  testCount: integer('test_count').notNull(),
+  // "07.in" -> { sha256, bytes, rawBytes, rawSha256, preview, warnings, numericHints, uploadedAt }
+  files: jsonb('files').notNull().default({}),
+  status: varchar('status', { length: 10 }).notNull().default('open'), // open | committed
+  committedTestSetId: integer('committed_test_set_id').references(
+    () => zuvyCodingTestSets.id,
+    { onDelete: 'set null' },
+  ),
+  createdBy: bigint('created_by', { mode: 'number' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+    .notNull()
+    .defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
 });
