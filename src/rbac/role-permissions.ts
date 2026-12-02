@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   zuvyPermissions,
   zuvyPermissionsRoles,
@@ -52,23 +52,26 @@ export async function applyRolePermissions(
 
   const enableIds = incomingIds.filter((id) => permissions[id] === true);
   const disableIds = incomingIds.filter((id) => permissions[id] === false);
+  const effectiveOrgId = orgId ?? role.orgId ?? undefined;
   const permissionRoleOrgCondition =
-    orgId !== undefined && orgId !== null
-      ? eq(zuvyPermissionsRoles.orgId, orgId)
-      : isNull(zuvyPermissionsRoles.orgId);
+    effectiveOrgId !== undefined
+      ? eq(zuvyPermissionsRoles.orgId, effectiveOrgId)
+      : undefined;
 
   if (enableIds.length) {
+    // Omit conflict target so PostgreSQL matches partial unique indexes such
+    // as uniq_role_permission (... WHERE bootcamp_id IS NULL) as well as full
+    // constraints, and omit orgId when unset so DB NOT NULL defaults apply.
     await tx
       .insert(zuvyPermissionsRoles)
       .values(
-        enableIds.map((permissionId) => ({ roleId, permissionId, orgId })),
+        enableIds.map((permissionId) =>
+          effectiveOrgId !== undefined
+            ? { roleId, permissionId, orgId: effectiveOrgId }
+            : { roleId, permissionId },
+        ),
       )
-      .onConflictDoNothing({
-        target: [
-          zuvyPermissionsRoles.roleId,
-          zuvyPermissionsRoles.permissionId,
-        ],
-      });
+      .onConflictDoNothing();
   }
 
   if (disableIds.length) {

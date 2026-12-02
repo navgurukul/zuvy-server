@@ -450,6 +450,11 @@ export class BootcampService {
         ResourceList.course.edit,
         ResourceList.course.delete,
         ResourceList.question.read,
+        // Question Bank's resources in Role Management (QuestionBankParent).
+        ResourceList.mcq.read,
+        ResourceList.codingquestion.read,
+        ResourceList.opendended.read,
+        ResourceList.topic.read,
         ResourceList.rolesandpermission.read,
       ];
 
@@ -468,6 +473,16 @@ export class BootcampService {
       const totalCount = totalCountQuery[0].count;
       const totalPages = Math.ceil(totalCount / limit);
       const allPermissions = permissionResult?.permissions || {};
+      // The client shows the Question Bank tab on viewQuestion. Question is no
+      // longer in the Question Bank group, so viewing any of its resources
+      // counts too.
+      allPermissions[ResourceList.question.read] = [
+        ResourceList.question.read,
+        ResourceList.mcq.read,
+        ResourceList.codingquestion.read,
+        ResourceList.opendended.read,
+        ResourceList.topic.read,
+      ].some((perm) => allPermissions[perm] === true);
 
       // 🚀 4. THE N+1 FIX: Fetch all enroll data in ONE query instead of looping
       if (getBootcamps.length === 0) {

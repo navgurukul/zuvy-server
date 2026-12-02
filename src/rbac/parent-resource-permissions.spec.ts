@@ -694,10 +694,9 @@ describe.each(PARENTS)(
       );
       // Params follow column order: permission_id, role_id, org_id.
       expect(insert.params).toEqual([p.perms.view, ROLE_ID, ORG_ID]);
-      // Re-saving the same grant is a no-op rather than a duplicate row.
-      expect(insert.text).toMatch(
-        /on conflict \("role_id","permission_id"\) do nothing/,
-      );
+      // Re-saving the same grant is a no-op rather than a duplicate row, and
+      // omitting the target lets PostgreSQL match partial unique indexes.
+      expect(insert.text).toMatch(/on conflict do nothing/);
 
       const [remove] = queriesMatching(
         /^delete from "main"\."zuvy_permissions_roles"/,
@@ -839,6 +838,45 @@ describe.each(PARENTS)(
       expect(
         queriesMatching(/^insert into "main"\."zuvy_permissions_roles"/),
       ).toHaveLength(1);
+    });
+
+    it('falls back to role.orgId when caller orgId is undefined', async () => {
+      respondForResource(p.id, Object.values(p.perms), ORG_ID);
+      await service.assignPermissionsToRole(
+        {
+          resourceId: p.id,
+          roleId: ROLE_ID,
+          permissions: { [p.perms.view]: true, [p.perms.edit]: false },
+        },
+        undefined as any,
+      );
+      const [insert] = queriesMatching(
+        /^insert into "main"\."zuvy_permissions_roles"/,
+      );
+      expect(insert.params).toEqual([p.perms.view, ROLE_ID, ORG_ID]);
+      const [remove] = queriesMatching(
+        /^delete from "main"\."zuvy_permissions_roles"/,
+      );
+      expect(remove.params).toEqual([ROLE_ID, ORG_ID, p.perms.edit]);
+    });
+
+    it('uses default org_id on insert when both caller orgId and role.orgId are null', async () => {
+      respondForResource(p.id, Object.values(p.perms), null);
+      await service.assignPermissionsToRole(
+        {
+          resourceId: p.id,
+          roleId: ROLE_ID,
+          permissions: { [p.perms.view]: true },
+        },
+        null as any,
+      );
+      const [insert] = queriesMatching(
+        /^insert into "main"\."zuvy_permissions_roles"/,
+      );
+      expect(insert.text).toMatch(
+        /values \(default, \$1, \$2, default, default, default\)/,
+      );
+      expect(insert.params).toEqual([p.perms.view, ROLE_ID]);
     });
   },
 );

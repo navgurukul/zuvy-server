@@ -230,9 +230,14 @@ export class RbacController {
     @Req() req,
   ): Promise<any> {
     try {
+      const user = Array.isArray(req.user) ? req.user[0] : req.user;
+      const parsedUserOrgId =
+        user?.orgId != null ? Number(user.orgId) : undefined;
       const orgId =
         assignPermissionsDto.orgId ??
-        (req.user[0]?.orgId ? parseInt(req.user[0].orgId) : undefined);
+        (parsedUserOrgId !== undefined && !Number.isNaN(parsedUserOrgId)
+          ? parsedUserOrgId
+          : undefined);
       const result = await this.rbacPermissionService.assignPermissionsToRole(
         assignPermissionsDto,
         orgId,

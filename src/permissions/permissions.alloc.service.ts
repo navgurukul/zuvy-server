@@ -163,7 +163,7 @@ export class PermissionsAllocationService {
       const userPermissionsResult = await db
         .select({
           permissionName: zuvyPermissions.name,
-          resourceName: zuvyResources.name,
+          resourceKey: zuvyResources.key,
         })
         .from(zuvyPermissions)
         .innerJoin(
@@ -179,23 +179,16 @@ export class PermissionsAllocationService {
             eq(zuvyPermissionsRoles.roleId, userRoleId),
             sql`${zuvyPermissionsRoles.orgId} IS NOT DISTINCT FROM ${orgId}`,
             inArray(zuvyResources.key, MULTIPLE_RESOURCE_KEYS),
+            // Every real resource; parent rows only group them in Role
+            // Management and never pass a permission check.
+            eq(zuvyResources.isParent, false),
           ),
         );
 
-      // ✅ Build permissions object
+      // Same naming as getAllPermissions / ResourceList: viewMcq, editTopic, ...
       const permissions: Record<string, boolean> = {};
-
       userPermissionsResult.forEach((perm) => {
-        const resourceName =
-          perm.resourceName === 'course'
-            ? 'Bootcamp'
-            : perm.resourceName === 'contentBank'
-              ? 'ContentBank'
-              : perm.resourceName;
-
-        const key = `${perm.permissionName}${resourceName.charAt(0).toUpperCase()}${resourceName.slice(1)}`;
-
-        permissions[key] = true;
+        permissions[`${perm.permissionName}${perm.resourceKey}`] = true;
       });
 
       return { userId, roleId: userRoleId, permissions };

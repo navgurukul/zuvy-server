@@ -7,7 +7,6 @@ import {
 import { db } from 'src/db/index';
 import { inArray, sql, eq, and } from 'drizzle-orm';
 import {
-  userRoles,
   zuvyPermissions,
   zuvyPermissionsRoles,
   zuvyResources,
