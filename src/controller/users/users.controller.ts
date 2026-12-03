@@ -5,6 +5,7 @@ import {
   HttpStatus,
   HttpException,
   Body,
+  Res,
   Query,
   Req,
   ParseIntPipe,
@@ -12,9 +13,6 @@ import {
   Put,
   Delete,
   UseInterceptors,
-  UseGuards,
-  UsePipes,
-  ValidationPipe,
 } from '@nestjs/common';
 import { UsersService } from './users.service';
 import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
@@ -41,14 +39,6 @@ import { Public } from 'src/auth/decorators/public.decorator';
 
 @ApiTags('Users')
 @Controller('users')
-@UsePipes(
-  new ValidationPipe({
-    whitelist: true,
-    transform: true,
-  }),
-)
-@UseGuards(JwtAuthGuard, PermissionsGuard)
-@ApiBearerAuth('JWT-auth')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
@@ -98,7 +88,6 @@ export class UsersController {
    * @returns User information
    */
   @Post('verify-token')
-  @Public()
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Verify JWT token and manage user' })
   @ApiQuery({

@@ -8,7 +8,6 @@ import {
   ValidateNested,
   IsObject,
   IsOptional,
-  IsDefined,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 export class SubmitCodeDto {
@@ -31,47 +30,33 @@ export class SubmitCodeDto {
   sourceCode: string;
 }
 
-export class OutputParameter {
-  @ApiProperty({ type: 'string', example: 'str', required: false })
-  @IsOptional()
-  @IsString()
-  parameterType?: string;
-
-  @ApiProperty({ type: 'any', example: '"example input"', required: false })
-  @IsOptional()
-  @IsDefined()
-  parameterValue?: any;
-
-  @ApiProperty({ type: 'string', example: 'str', required: false })
-  @IsOptional()
-  @IsString()
-  expectedOutputType?: string;
-
-  @ApiProperty({ type: 'any', example: '"example output"', required: false })
-  @IsOptional()
-  @IsDefined()
-  expectedOutputValue?: any;
-}
-
-export class InputsParameter {
+class OutputParameter {
   @ApiProperty({ type: 'string', example: 'str' })
-  @IsNotEmpty()
   @IsString()
   parameterType: string;
 
   @ApiProperty({ type: 'any', example: '"example input"' })
-  @IsDefined()
+  @IsString()
+  parameterValue: any;
+}
+
+class InputsParameter {
+  @ApiProperty({ type: 'string', example: 'str' })
+  @IsString()
+  parameterType: string;
+
+  @ApiProperty({ type: 'any', example: '"example input"' })
+  @IsString()
   parameterValue: any;
 
   @ApiProperty({ type: 'string', example: 'a' })
-  @IsNotEmpty()
   @IsString()
   parameterName: string;
 }
 
 export class TestCaseDto {
   @ApiProperty({
-    type: [InputsParameter],
+    type: 'array',
     example: [
       {
         parameterType: 'str',
@@ -87,12 +72,10 @@ export class TestCaseDto {
     required: true,
   })
   @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => InputsParameter)
-  inputs: InputsParameter[];
+  inputs: { [key: string]: InputsParameter };
 
   @ApiProperty({
-    type: OutputParameter,
+    type: 'object',
     example: {
       expectedOutputType: 'str',
       expectedOutputValue: 'expected output',
@@ -100,8 +83,6 @@ export class TestCaseDto {
     required: true,
   })
   @IsObject()
-  @ValidateNested()
-  @Type(() => OutputParameter)
   expectedOutput: OutputParameter;
 }
 
@@ -194,7 +175,7 @@ export class updateTestCaseDto {
   id: number;
 
   @ApiProperty({
-    type: [InputsParameter],
+    type: 'array',
     example: [
       {
         parameterType: 'str',
@@ -210,12 +191,10 @@ export class updateTestCaseDto {
     required: true,
   })
   @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => InputsParameter)
-  inputs: InputsParameter[];
+  inputs: { [key: string]: InputsParameter };
 
   @ApiProperty({
-    type: OutputParameter,
+    type: 'object',
     example: {
       expectedOutputType: 'str',
       expectedOutputValue: 'expected output',
@@ -223,8 +202,6 @@ export class updateTestCaseDto {
     required: true,
   })
   @IsObject()
-  @ValidateNested()
-  @Type(() => OutputParameter)
   expectedOutput: OutputParameter;
 }
 
