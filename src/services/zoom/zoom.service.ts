@@ -1171,6 +1171,94 @@ export class ZoomService {
     }
   }
 
+  /**
+   * Registers someone on a meeting and returns their personal join link.
+   *
+   * Mentorship meetings are created with registration on (approval_type 0,
+   * auto-approved) and a waiting room for anyone not invited. A personal
+   * registrant link skips the registration form, and registrants count as
+   * invited, so they go straight in instead of waiting for the host.
+   *
+   * If the email is already registered (Zoom refuses a second registration
+   * on some accounts), the existing registrant's link is returned instead.
+   */
+  async addMeetingRegistrant(
+    meetingId: string,
+    registrant: { email: string; firstName: string; lastName?: string },
+  ): Promise<{
+    success: boolean;
+    data?: { joinUrl: string; registrantId?: string };
+    error?: string;
+  }> {
+    const id = encodeURIComponent(meetingId);
+    try {
+      const response = await axios.post(
+        `${this.baseUrl}/meetings/${id}/registrants`,
+        {
+          email: registrant.email,
+          first_name: registrant.firstName,
+          ...(registrant.lastName ? { last_name: registrant.lastName } : {}),
+        },
+        { headers: await this.getHeaders() },
+      );
+      if (response.data?.join_url) {
+        return {
+          success: true,
+          data: {
+            joinUrl: response.data.join_url,
+            registrantId: response.data.registrant_id ?? response.data.id,
+          },
+        };
+      }
+    } catch (error: any) {
+      this.logger.warn(
+        `Zoom registrant add failed for meeting ${meetingId}: ${error.response?.data?.message || error.message}`,
+      );
+    }
+
+    // Already registered, or the add didn't return a link: look it up.
+    try {
+      const wanted = registrant.email.trim().toLowerCase();
+      let nextPageToken = '';
+      for (let page = 0; page < 10; page++) {
+        const response = await axios.get(
+          `${this.baseUrl}/meetings/${id}/registrants`,
+          {
+            headers: await this.getHeaders(),
+            params: {
+              status: 'approved',
+              page_size: 300,
+              ...(nextPageToken ? { next_page_token: nextPageToken } : {}),
+            },
+          },
+        );
+        const match = (response.data?.registrants ?? []).find(
+          (r: any) => (r.email || '').trim().toLowerCase() === wanted,
+        );
+        if (match?.join_url) {
+          return {
+            success: true,
+            data: { joinUrl: match.join_url, registrantId: match.id },
+          };
+        }
+        nextPageToken = response.data?.next_page_token || '';
+        if (!nextPageToken) break;
+      }
+      return {
+        success: false,
+        error: 'Zoom did not return a registrant link for this email.',
+      };
+    } catch (error: any) {
+      this.logger.error(
+        `Zoom registrant lookup failed for meeting ${meetingId}: ${error.response?.data?.message || error.message}`,
+      );
+      return {
+        success: false,
+        error: error.response?.data?.message || error.message,
+      };
+    }
+  }
+
   async isMeetingLiveViaDashboard(meetingIdOrUuid: string): Promise<boolean> {
     const encoded = encodeURIComponent(encodeURIComponent(meetingIdOrUuid));
     const url = `${this.baseUrl}/metrics/meetings/${encoded}`;

@@ -6,7 +6,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { SQL, and, asc, eq, gte, lte, ne, sql } from 'drizzle-orm';
+import { SQL, and, asc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import { db } from '../../../db';
@@ -19,10 +19,12 @@ import {
   zuvyMentorSlotAvailability,
   zuvyMentorSlotBooking,
   zuvyMentorSessionAttendance,
+  zuvyMentorSessionAttendanceIntervals,
   zuvyMentorSlotManagement,
 } from '../../../../drizzle/schema';
 import { NotificationEmailService } from 'src/notification/email/email.service';
 import { MentorSlotService } from '../mentor-slot.service';
+import { ZoomService } from 'src/services/zoom/zoom.service';
 import { MentorDashboardRange } from './dto/overview.dto';
 
 /** A session shows from this many minutes before it starts... */
@@ -91,14 +93,21 @@ const formatSessionTime = (start: Date, end: Date) => {
 export type LivePhase = 'starting_soon' | 'in_progress' | 'ended';
 
 /**
- * Join status of a live session, worked out from the server clock.
- * `waiting` is the first 5 minutes after start with someone not joined yet:
- * shown, but not counted as needing attention.
+ * Join status of a live session, worked out from the server clock and Zoom's
+ * join/leave events.
+ * - `in_progress`: mentor and student are both in the meeting now.
+ * - `waiting`: the first 5 minutes after start with someone not joined yet
+ *   (shown, but not counted as needing attention).
+ * - `*_not_joined` / `no_one_joined`: 5+ minutes in and someone never joined.
+ * - `*_left` / `both_left`: they joined earlier but aren't in the meeting now.
  */
 export type LiveJoinStatus =
   | 'mentor_not_joined'
   | 'student_not_joined'
   | 'no_one_joined'
+  | 'mentor_left'
+  | 'student_left'
+  | 'both_left'
   | 'waiting'
   | 'in_progress'
   | 'starting_soon'
@@ -109,11 +118,70 @@ export const LIVE_JOIN_STATUS_ORDER: LiveJoinStatus[] = [
   'mentor_not_joined',
   'student_not_joined',
   'no_one_joined',
+  'mentor_left',
+  'student_left',
+  'both_left',
   'waiting',
   'in_progress',
   'starting_soon',
   'ended',
 ];
+
+/** One Zoom join/leave interval of a live session (mentor or student). */
+export interface LiveInterval {
+  participantRole: string;
+  joinedAt: Date | string | null;
+  leftAt: Date | string | null;
+}
+
+const toTime = (value: Date | string | null | undefined) => {
+  if (!value) return null;
+  const t = new Date(value).getTime();
+  return Number.isNaN(t) ? null : t;
+};
+
+/**
+ * Whether one person is in the meeting now, from the booking's first-join
+ * time and Zoom's join/leave intervals for their role.
+ * - No join recorded anywhere: not joined, not in the meeting.
+ * - Intervals recorded: in the meeting while an interval is open (joined,
+ *   not left yet); joinedAt is the first join, leftAt the last leave.
+ * - Joined but no intervals (only the first-join webhook arrived): treated
+ *   as in the meeting, since no leave was ever seen.
+ */
+export function livePresence(
+  firstJoinedAt: Date | string | null | undefined,
+  intervals: LiveInterval[],
+) {
+  const joins = intervals
+    .map((i) => toTime(i.joinedAt))
+    .filter((t): t is number => t !== null);
+  const first = [toTime(firstJoinedAt), ...joins].filter(
+    (t): t is number => t !== null,
+  );
+  const joinedAt = first.length ? Math.min(...first) : null;
+  if (joinedAt === null) {
+    return { joined: false, inMeeting: false, joinedAt: null, leftAt: null };
+  }
+  if (!joins.length) {
+    return { joined: true, inMeeting: true, joinedAt, leftAt: null };
+  }
+  const inMeeting = intervals.some(
+    (i) => toTime(i.joinedAt) !== null && toTime(i.leftAt) === null,
+  );
+  const leaves = intervals
+    .map((i) => toTime(i.leftAt))
+    .filter((t): t is number => t !== null);
+  return {
+    joined: true,
+    inMeeting,
+    joinedAt,
+    leftAt: !inMeeting && leaves.length ? Math.max(...leaves) : null,
+  };
+}
+
+const iso = (t: number | null) =>
+  t === null ? null : new Date(t).toISOString();
 
 /**
  * True when the session's course (booking course, or the mentor profile's for
@@ -136,6 +204,7 @@ export class AdminMentorSessionService {
   constructor(
     private readonly mentorSlotService: MentorSlotService,
     private readonly emailService: NotificationEmailService,
+    private readonly zoomService: ZoomService,
   ) {}
 
   /**
@@ -242,8 +311,41 @@ export class AdminMentorSessionService {
       )
       .where(and(...conditions));
 
+    // Zoom join/leave intervals, so Live now shows who is in the meeting now
+    // (not just who joined at some point).
+    const intervalsByBooking = new Map<number, LiveInterval[]>();
+    if (rows.length) {
+      const intervals = await db
+        .select({
+          bookingId: zuvyMentorSessionAttendanceIntervals.bookingId,
+          participantRole: zuvyMentorSessionAttendanceIntervals.participantRole,
+          joinedAt: zuvyMentorSessionAttendanceIntervals.joinedAt,
+          leftAt: zuvyMentorSessionAttendanceIntervals.leftAt,
+        } as any)
+        .from(zuvyMentorSessionAttendanceIntervals)
+        .where(
+          inArray(
+            zuvyMentorSessionAttendanceIntervals.bookingId,
+            rows.map((r) => r.bookingId),
+          ),
+        );
+      for (const i of intervals as any[]) {
+        const list = intervalsByBooking.get(Number(i.bookingId)) ?? [];
+        list.push(i);
+        intervalsByBooking.set(Number(i.bookingId), list);
+      }
+    }
+
     const sessions = rows
-      .map((r) => this.toLiveSession(r, now))
+      .map((r) =>
+        this.toLiveSession(
+          {
+            ...r,
+            intervals: intervalsByBooking.get(Number(r.bookingId)) ?? [],
+          },
+          now,
+        ),
+      )
       .sort(
         (a, b) =>
           LIVE_JOIN_STATUS_ORDER.indexOf(a.joinStatus) -
@@ -617,6 +719,147 @@ export class AdminMentorSessionService {
       );
   }
 
+  /**
+   * The admin's own link into a live mentor session.
+   *
+   * The plain join link makes an admin fill Zoom's registration form and then
+   * wait in the waiting room (only the invited student skips it). Instead the
+   * admin is registered on the meeting with their own name and email, and
+   * their personal registrant link is returned: it skips the form, and
+   * registrants are let straight in. Zoom matches them to neither the mentor
+   * nor the student, so joining never counts as the mentor or student
+   * joining. The host (start) link is never given out.
+   *
+   * Open from 10 min before start until 15 min after the end (the Live now
+   * window). If Zoom can't register the admin, the plain link comes back with
+   * registered: false, so the page can say the mentor may have to admit them.
+   */
+  async getAdminJoinLink(
+    user: RequestUser,
+    bookingId: number,
+    bootcampId?: number,
+  ) {
+    this.assertIsAdmin(user, 'join mentor sessions');
+
+    const courseId = sql<
+      number | null
+    >`COALESCE(${zuvyMentorSlotBooking.bootcampId}, ${zuvyMentorSlotManagement.bootcampId})`;
+    const [session] = await db
+      .select({
+        organizationId: zuvyMentorSlotBooking.organizationId,
+        bootcampId: courseId,
+        status: zuvyMentorSlotBooking.status,
+        lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
+        meetingLink: zuvyMentorSlotBooking.meetingLink,
+        zoomMeetingId: zuvyMentorSlotBooking.zoomMeetingId,
+        slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
+        slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
+      })
+      .from(zuvyMentorSlotBooking)
+      .innerJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotBooking.slotAvailabilityId,
+          zuvyMentorSlotAvailability.id,
+        ),
+      )
+      .innerJoin(
+        zuvyMentorSlotManagement,
+        eq(
+          zuvyMentorSlotAvailability.mentorSlotManagementId,
+          zuvyMentorSlotManagement.id,
+        ),
+      )
+      .where(eq(zuvyMentorSlotBooking.id, bookingId))
+      .limit(1);
+
+    if (!session) throw new NotFoundException('Booking not found.');
+
+    this.assertCanActOnOrg(
+      user,
+      session.organizationId,
+      'You can only join mentor sessions of your own organisation.',
+    );
+    if (bootcampId) {
+      await this.assertCourseHasMentorship(session.organizationId, bootcampId);
+      if (!session.bootcampId || Number(session.bootcampId) !== bootcampId) {
+        throw new NotFoundException(
+          'Booking does not belong to the selected course.',
+        );
+      }
+    } else if (session.bootcampId) {
+      await this.assertCourseHasMentorship(
+        session.organizationId,
+        Number(session.bootcampId),
+      );
+    }
+
+    if (
+      session.status === 'cancelled' ||
+      session.lifecycleState === 'CANCELLED'
+    ) {
+      throw new BadRequestException('This session was cancelled.');
+    }
+    const now = new Date();
+    const opensAt = new Date(
+      new Date(session.slotStart).getTime() -
+        LIVE_WINDOW_BEFORE_START_MIN * MINUTE,
+    );
+    const closesAt = new Date(
+      new Date(session.slotEnd).getTime() + LIVE_WINDOW_AFTER_END_MIN * MINUTE,
+    );
+    if (now < opensAt) {
+      throw new BadRequestException(
+        `You can join from ${LIVE_WINDOW_BEFORE_START_MIN} minutes before the session starts.`,
+      );
+    }
+    if (now > closesAt) {
+      throw new BadRequestException('This session has ended.');
+    }
+    if (!session.meetingLink && !session.zoomMeetingId) {
+      throw new BadRequestException("This session's meeting isn't set up.");
+    }
+
+    const base = {
+      bookingId,
+      joinLink: session.meetingLink ?? null,
+      joinClosesAt: closesAt.toISOString(),
+      serverTime: now.toISOString(),
+    };
+
+    if (session.zoomMeetingId) {
+      const [admin] = await db
+        .select({ name: users.name, email: users.email })
+        .from(users)
+        .where(eq(users.id, BigInt(user.id)))
+        .limit(1);
+      if (admin?.email) {
+        const registered = await this.zoomService.addMeetingRegistrant(
+          String(session.zoomMeetingId),
+          {
+            email: admin.email,
+            firstName: (admin.name || admin.email.split('@')[0]).trim(),
+            // Shown after the name in Zoom, so the mentor knows who it is.
+            lastName: '(Zuvy admin)',
+          },
+        );
+        if (registered.success && registered.data?.joinUrl) {
+          return { ...base, url: registered.data.joinUrl, registered: true };
+        }
+        this.logger.warn(
+          `Admin ${user.id} could not be registered on booking ${bookingId}'s meeting: ${registered.error}`,
+        );
+      }
+    }
+
+    if (!session.meetingLink) {
+      throw new BadRequestException(
+        "Couldn't get a join link from Zoom. Try again in a moment.",
+      );
+    }
+    return { ...base, url: session.meetingLink, registered: false };
+  }
+
   /** Visible for tests: works out phase and attention for one session at `now`. */
   toLiveSession(r: any, now: Date) {
     const start = new Date(r.slotStart).getTime();
@@ -626,10 +869,22 @@ export class AdminMentorSessionService {
     const phase: LivePhase =
       t < start ? 'starting_soon' : t < end ? 'in_progress' : 'ended';
 
-    const mentorJoined = Boolean(r.mentorJoinedAt);
-    const studentJoined = Boolean(r.studentJoinedAt);
+    const intervals: LiveInterval[] = Array.isArray(r.intervals)
+      ? r.intervals
+      : [];
+    const mentor = livePresence(
+      r.mentorJoinedAt,
+      intervals.filter((i) => i.participantRole === 'MENTOR'),
+    );
+    const student = livePresence(
+      r.studentJoinedAt,
+      intervals.filter((i) => i.participantRole === 'STUDENT'),
+    );
+    const mentorJoined = mentor.joined;
+    const studentJoined = student.joined;
 
     // Only while the session is running, and only once 5 min have passed.
+    // notJoined lists people who have never joined (not people who left).
     const attentionWindowOpen =
       t >= start + ATTENTION_AFTER_START_MIN * MINUTE && t < end;
     const notJoined: Array<'mentor' | 'student'> = [];
@@ -638,12 +893,22 @@ export class AdminMentorSessionService {
       if (!studentJoined) notJoined.push('student');
     }
 
+    const mentorLeft = mentorJoined && !mentor.inMeeting;
+    const studentLeft = studentJoined && !student.inMeeting;
+
+    // Someone who never joined, 5+ min in, outranks someone who left, so a
+    // session on the attention list (needsAttention) always reads as one of
+    // the three *_not_joined statuses.
     let joinStatus: LiveJoinStatus;
     if (phase !== 'in_progress') joinStatus = phase;
-    else if (mentorJoined && studentJoined) joinStatus = 'in_progress';
-    else if (!attentionWindowOpen) joinStatus = 'waiting';
-    else if (!mentorJoined && !studentJoined) joinStatus = 'no_one_joined';
-    else joinStatus = mentorJoined ? 'student_not_joined' : 'mentor_not_joined';
+    else if (mentor.inMeeting && student.inMeeting) joinStatus = 'in_progress';
+    else if (notJoined.length === 2) joinStatus = 'no_one_joined';
+    else if (notJoined.includes('mentor')) joinStatus = 'mentor_not_joined';
+    else if (notJoined.includes('student')) joinStatus = 'student_not_joined';
+    else if (mentorLeft && studentLeft) joinStatus = 'both_left';
+    else if (mentorLeft) joinStatus = 'mentor_left';
+    else if (studentLeft) joinStatus = 'student_left';
+    else joinStatus = 'waiting';
 
     return {
       bookingId: r.bookingId,
@@ -661,23 +926,28 @@ export class AdminMentorSessionService {
       lifecycleState: r.lifecycleState,
       // Participant link only. Admins join with their own name; the host
       // (start) link is never returned, so an admin is never taken for the
-      // mentor.
+      // mentor. To join without registering or waiting, the page asks
+      // POST .../:bookingId/join-link for the admin's own registrant link.
       meetingLink: r.meetingLink ?? null,
+      // Per person: joined = joined at some point; inMeeting = in the meeting
+      // now; joinedAt = first join; leftAt = last leave while not in it.
       mentor: {
         id: r.mentorId?.toString(),
         name: r.mentorName ?? null,
         email: r.mentorEmail ?? null,
-        joinedAt: r.mentorJoinedAt
-          ? new Date(r.mentorJoinedAt).toISOString()
-          : null,
+        joined: mentor.joined,
+        inMeeting: mentor.inMeeting,
+        joinedAt: iso(mentor.joinedAt),
+        leftAt: iso(mentor.leftAt),
       },
       student: {
         id: r.studentId?.toString(),
         name: r.studentName ?? null,
         email: r.studentEmail ?? null,
-        joinedAt: r.studentJoinedAt
-          ? new Date(r.studentJoinedAt).toISOString()
-          : null,
+        joined: student.joined,
+        inMeeting: student.inMeeting,
+        joinedAt: iso(student.joinedAt),
+        leftAt: iso(student.leftAt),
       },
       needsAttention: notJoined.length > 0,
       notJoined,

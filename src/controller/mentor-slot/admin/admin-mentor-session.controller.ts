@@ -154,6 +154,70 @@ export class AdminMentorSessionController {
     );
   }
 
+  @Post(':bookingId/join-link')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'The admin\'s own link into a live mentor session: registers the admin on the Zoom meeting (their name + "(Zuvy admin)") so they skip the registration form and the waiting room. Open from 10 min before start to 15 min after the end. registered: false means Zoom couldn\'t register them and url is the plain join link (the mentor may have to admit them).',
+  })
+  @ApiResponse({
+    status: 200,
+    description:
+      '{ bookingId, url, registered, joinLink, joinClosesAt, serverTime }',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Not open yet, ended, cancelled, or no meeting',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Not an admin, booking in another organisation, or mentorship off for the course',
+  })
+  @ApiResponse({ status: 404, description: 'Booking not found' })
+  async getAdminJoinLink(
+    @Req() req,
+    @Param('bookingId', ParseIntPipe) bookingId: number,
+  ) {
+    const user = Array.isArray(req.user) ? req.user[0] : req.user;
+    return this.service.getAdminJoinLink(user, bookingId);
+  }
+
+  @Post('courses/:bootcampId/:bookingId/join-link')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Same as POST /admin/mentor-sessions/:bookingId/join-link, for a session in the selected course.',
+  })
+  @ApiParam({ name: 'bootcampId', type: Number, description: 'Course ID' })
+  @ApiParam({ name: 'bookingId', type: Number, description: 'Booking ID' })
+  @ApiResponse({
+    status: 200,
+    description:
+      '{ bookingId, url, registered, joinLink, joinClosesAt, serverTime }',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Not open yet, ended, cancelled, or no meeting',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Not an admin, booking in another organisation, or mentorship off for the course',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Course or booking not found in this organisation',
+  })
+  async getCourseAdminJoinLink(
+    @Req() req,
+    @Param('bootcampId', ParseIntPipe) bootcampId: number,
+    @Param('bookingId', ParseIntPipe) bookingId: number,
+  ) {
+    const user = Array.isArray(req.user) ? req.user[0] : req.user;
+    return this.service.getAdminJoinLink(user, bookingId, bootcampId);
+  }
+
   @Post(':bookingId/cancel')
   @HttpCode(200)
   @ApiOperation({
