@@ -323,32 +323,129 @@ describe('AdminMentorSessionService', () => {
       );
     };
     let addMeetingRegistrant: jest.Mock;
+    let isLicensedUser: jest.Mock;
+    let addAlternativeHost: jest.Mock;
+    let getUserZak: jest.Mock;
+    let reaffirmMentorMeetingAccessSettings: jest.Mock;
     let svc: AdminMentorSessionService;
     beforeEach(() => {
+      reaffirmMentorMeetingAccessSettings = jest.fn().mockResolvedValue({
+        success: true,
+        data: { joinUrl: 'https://zoom.example/j/123?pwd=open' },
+      });
       addMeetingRegistrant = jest.fn().mockResolvedValue({
         success: true,
         data: { joinUrl: 'https://zoom.example/w/123?tk=asha' },
       });
+      // Default: no licensed Zoom seat (most admins)
+      isLicensedUser = jest.fn().mockResolvedValue(false);
+      addAlternativeHost = jest.fn().mockResolvedValue({
+        success: true,
+        data: { joinUrl: 'https://zoom.example/j/123?pwd=x' },
+      });
+      getUserZak = jest
+        .fn()
+        .mockResolvedValue({ success: false, error: 'no scope' });
       svc = new AdminMentorSessionService(
         {} as any,
         {} as any,
         {
           addMeetingRegistrant,
+          reaffirmMentorMeetingAccessSettings,
+          isLicensedUser,
+          addAlternativeHost,
+          getUserZak,
         } as any,
       );
     });
 
-    it('registers the admin and returns their own link (no form, no waiting room)', async () => {
+    describe('admin with a licensed Zoom seat: co-host', () => {
+      beforeEach(() => isLicensedUser.mockResolvedValue(true));
+
+      it('is made an alternative host and gets the join link (sign in to Zoom)', async () => {
+        queue(booking(-5 * MIN));
+        const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+        expect(addAlternativeHost).toHaveBeenCalledWith('123', 'asha@zuvy.org');
+        expect(out).toMatchObject({
+          joinAs: 'cohost',
+          url: 'https://zoom.example/j/123?pwd=x',
+          registered: true,
+          signInRequired: true,
+        });
+        expect(out.message).toMatch(/Sign in to Zoom as asha@zuvy.org/);
+        expect(addMeetingRegistrant).not.toHaveBeenCalled();
+      });
+
+      it('with a ZAK: a start link in their own name, no sign-in needed', async () => {
+        getUserZak.mockResolvedValue({ success: true, token: 'zak-asha' });
+        queue(booking(-5 * MIN));
+        const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+        expect(out).toMatchObject({
+          joinAs: 'cohost',
+          url: 'https://zoom.us/s/123?zak=zak-asha',
+          signInRequired: false,
+        });
+      });
+
+      it('can join before the mentor has started (10 min before start)', async () => {
+        queue(booking(9 * MIN));
+        await expect(svc.getAdminJoinLink(orgAdmin, 1)).resolves.toMatchObject({
+          joinAs: 'cohost',
+        });
+      });
+
+      it("falls back to the admin's registered link when Zoom refuses the co-host", async () => {
+        addAlternativeHost.mockResolvedValue({ success: false, error: 'x' });
+        queue(booking(-5 * MIN));
+        const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+        expect(out.joinAs).toBe('registrant');
+        expect(out.url).toBe('https://zoom.example/w/123?tk=asha');
+      });
+    });
+
+    it('no licensed seat (any admin, any email): opens the meeting, registers them, returns their own link', async () => {
       queue(booking(-5 * MIN));
-      const out = await svc.getAdminJoinLink(orgAdmin, 1);
-      expect(out.url).toBe('https://zoom.example/w/123?tk=asha');
-      expect(out.registered).toBe(true);
+      const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+      expect(addAlternativeHost).not.toHaveBeenCalled();
+      expect(reaffirmMentorMeetingAccessSettings).toHaveBeenCalledWith('123');
       expect(addMeetingRegistrant).toHaveBeenCalledWith('123', {
         email: 'asha@zuvy.org',
         firstName: 'Asha Ops',
         lastName: '(Zuvy admin)',
       });
-      expect(JSON.stringify(out)).not.toMatch(/start|zak/i);
+      expect(out).toMatchObject({
+        joinAs: 'registrant',
+        url: 'https://zoom.example/w/123?tk=asha',
+        registered: true,
+        signInRequired: false,
+      });
+      expect(out.message).toMatch(/Asha Ops \(Zuvy admin\)/);
+      expect(out.message).toMatch(/even if the mentor hasn't started/);
+      expect(out.url).not.toMatch(/zak=|zoom[.]us[/]s[/]/);
+      expect(JSON.stringify(out)).not.toMatch(/zak/i);
+    });
+
+    it("Zoom won't register the admin: the open meeting link (asks for name)", async () => {
+      addMeetingRegistrant.mockResolvedValue({ success: false, error: 'x' });
+      queue(booking(-5 * MIN));
+      const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+      expect(out).toMatchObject({
+        joinAs: 'participant',
+        url: 'https://zoom.example/j/123?pwd=open',
+        registered: false,
+      });
+      expect(out.message).toMatch(/ask for your name and email/);
+    });
+
+    it("Zoom won't open the meeting but registers the admin: their own link, may wait", async () => {
+      reaffirmMentorMeetingAccessSettings.mockResolvedValue({
+        success: false,
+        error: 'x',
+      });
+      queue(booking(-5 * MIN));
+      const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+      expect(out.joinAs).toBe('registrant');
+      expect(out.message).toMatch(/may have to wait/);
     });
 
     it('opens 10 min before start', async () => {
@@ -378,12 +475,17 @@ describe('AdminMentorSessionService', () => {
       );
     });
 
-    it('falls back to the plain link when Zoom cannot register', async () => {
+    it('falls back to the plain saved link when Zoom can neither open nor register', async () => {
+      reaffirmMentorMeetingAccessSettings.mockResolvedValue({
+        success: false,
+        error: 'x',
+      });
       addMeetingRegistrant.mockResolvedValue({ success: false, error: 'x' });
       queue(booking(-5 * MIN));
       const out = await svc.getAdminJoinLink(orgAdmin, 1);
       expect(out.url).toBe('https://zoom.example/j/123');
       expect(out.registered).toBe(false);
+      expect((out as any).joinAs).toBe('participant');
     });
 
     it('403s for another org and for non-admins', async () => {

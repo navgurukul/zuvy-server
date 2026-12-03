@@ -107,6 +107,78 @@ describe('decideAttendance', () => {
     });
   });
 
+  describe('an admin watching is never the student', () => {
+    const ignore = { emails: ['ops@zuvy.org', 'boss@x.org'] };
+
+    it('mentor + admin (by email), student absent: student no-show, not both joined', () => {
+      const d = decideAttendance({
+        ...base,
+        instanceCount: 1,
+        participants: [
+          row(MENTOR, 0, 900),
+          row('Ops@Zuvy.org', 60, 900, 'Asha'),
+        ],
+        ignore,
+      });
+      expect(d).toMatchObject({
+        kind: 'record',
+        outcome: 'STUDENT_NO_SHOW',
+        studentSeconds: 0,
+      });
+    });
+
+    it('admin who joined as "<name> (Zuvy admin)" without email is left out too', () => {
+      const d = decideAttendance({
+        ...base,
+        instanceCount: 1,
+        participants: [
+          row(MENTOR, 0, 900),
+          row(undefined, 60, 900, 'Asha Ops (Zuvy admin)'),
+        ],
+      });
+      expect(d).toMatchObject({ outcome: 'STUDENT_NO_SHOW' });
+    });
+
+    it('only an admin joined: nobody joined (credit back), not a mentor no-show', () => {
+      const d = decideAttendance({
+        ...base,
+        instanceCount: 1,
+        participants: [row('ops@zuvy.org', 0, 900, 'Asha')],
+        ignore,
+      });
+      expect(d).toMatchObject({ outcome: 'NOBODY_JOINED' });
+    });
+
+    it('admin + student + mentor: both joined, the admin adds no seconds', () => {
+      const d = decideAttendance({
+        ...base,
+        instanceCount: 1,
+        participants: [
+          row(MENTOR, 0, 600),
+          row('student@x.org', 30, 400),
+          row('ops@zuvy.org', 0, 900, 'Asha'),
+        ],
+        ignore,
+      });
+      expect(d).toEqual({
+        kind: 'record',
+        outcome: 'BOTH_JOINED',
+        mentorSeconds: 600,
+        studentSeconds: 370,
+      });
+    });
+
+    it("the mentor's own email is never ignored", () => {
+      const d = decideAttendance({
+        ...base,
+        instanceCount: 1,
+        participants: [row(MENTOR, 0, 600), row('student@x.org', 0, 600)],
+        ignore: { emails: [MENTOR.toLowerCase()] },
+      });
+      expect(d).toMatchObject({ outcome: 'BOTH_JOINED' });
+    });
+  });
+
   it('real booking 167: only the mentor joined, a student no-show (was recorded as COMPLETED)', () => {
     const d = decideAttendance({
       ...base,
