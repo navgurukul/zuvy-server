@@ -3578,3 +3578,44 @@ export const zuvyAfeReportRuns = main.table('zuvy_afe_report_runs', {
     .defaultNow(),
   sentAt: timestamp('sent_at', { withTimezone: true, mode: 'string' }),
 });
+
+// Per-user "Reading & display" accessibility preferences (migration 0049).
+// One row per user; missing row means the standard defaults apply.
+export const zuvyReadingDisplaySettings = main.table(
+  'zuvy_reading_display_settings',
+  {
+    id: serial('id').primaryKey().notNull(),
+    userId: bigint('user_id', { mode: 'bigint' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    font: varchar('font', { length: 40 }).notNull().default('standard'),
+    textSize: integer('text_size').notNull().default(100),
+    lineSpacing: varchar('line_spacing', { length: 20 })
+      .notNull()
+      .default('standard'),
+    widerSpacing: boolean('wider_spacing').notNull().default(false),
+    pageColor: varchar('page_color', { length: 20 }).notNull().default('white'),
+    readAloud: boolean('read_aloud').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => ({
+    uniqUserId: unique('zuvy_reading_display_settings_user_id_unique').on(
+      table.userId,
+    ),
+  }),
+);
+
+export const zuvyReadingDisplaySettingsRelations = relations(
+  zuvyReadingDisplaySettings,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [zuvyReadingDisplaySettings.userId],
+      references: [users.id],
+    }),
+  }),
+);
