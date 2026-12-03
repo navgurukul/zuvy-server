@@ -73,8 +73,9 @@ export class AdminMentorSessionsFilterDto {
   batchId?: number;
 
   @ApiPropertyOptional({
-    description: 'Booking status (e.g. confirmed, cancelled)',
-    example: 'confirmed',
+    description:
+      "Session status, the same as each row's sessionStatus: upcoming, action_needed (reschedule pending), completed, no_show (or missed), cancelled. Any other value is matched against the raw booking status (e.g. confirmed).",
+    example: 'action_needed',
   })
   @IsOptional()
   @Transform(toTrimmedString)

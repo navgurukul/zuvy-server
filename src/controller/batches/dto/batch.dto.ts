@@ -3,12 +3,14 @@ import {
   IsNotEmpty,
   IsOptional,
   IsArray,
+  ValidateNested,
   IsEmail,
-  IsInt,
+  IsNumber,
   IsBoolean,
+  ArrayNotEmpty,
   IsDateString,
 } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiResponseProperty, ApiResponse } from '@nestjs/swagger';
 
 export class BatchDto {
   @ApiProperty({
@@ -35,7 +37,7 @@ export class BatchDto {
     required: true,
   })
   @IsNotEmpty()
-  @IsInt()
+  @IsNumber()
   bootcampId: number;
 
   @ApiProperty({
@@ -44,7 +46,7 @@ export class BatchDto {
     required: true,
   })
   @IsNotEmpty({ message: 'capEnrollment is required' })
-  @IsInt()
+  @IsNumber()
   capEnrollment: number;
 
   @ApiProperty({
@@ -93,7 +95,7 @@ export class BatchDto {
   })
   @IsOptional()
   @IsArray()
-  @IsInt({ each: true })
+  @IsNumber({}, { each: true })
   studentIds?: number[];
 }
 
@@ -120,7 +122,7 @@ export class PatchBatchDto {
     required: true,
   })
   @IsOptional()
-  @IsInt()
+  @IsNumber()
   capEnrollment: number;
 
   @ApiProperty({

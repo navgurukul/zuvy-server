@@ -1,3 +1,54 @@
+/** The booking state an alert is checked against. */
+export interface AlertBooking {
+  status: string | null;
+  lifecycleState: string | null;
+  rescheduleStatus: string | null;
+  slotStart: Date | string | null;
+}
+
+/**
+ * Whether an alert is about something that is over, so it should no longer
+ * show as unread (the mentor dashboard banners and the bell count read the
+ * unread ones):
+ *  - BOOKING_CREATED ("your session with … starts …") and the session
+ *    reminders: the session has started, finished or been cancelled.
+ *  - RESCHEDULE_REQUEST: the request was answered, expired or the booking
+ *    was cancelled.
+ * Other alerts tell the person something happened and never expire. An alert
+ * whose booking is gone is left as it is.
+ */
+export function isAlertExpired(
+  type: string,
+  booking: AlertBooking | null | undefined,
+  now: Date,
+): boolean {
+  if (!booking) return false;
+  const cancelled =
+    booking.status === 'cancelled' || booking.lifecycleState === 'CANCELLED';
+
+  switch (type) {
+    case 'BOOKING_CREATED':
+    case 'SESSION_REMINDER':
+    case 'SESSION_REMINDER_24H':
+    case 'SESSION_REMINDER_1H': {
+      if (cancelled) return true;
+      if (
+        booking.lifecycleState === 'COMPLETED' ||
+        booking.lifecycleState === 'MISSED' ||
+        booking.lifecycleState === 'IN_PROGRESS'
+      ) {
+        return true;
+      }
+      const start = booking.slotStart ? new Date(booking.slotStart) : null;
+      return !!start && start.getTime() <= now.getTime();
+    }
+    case 'RESCHEDULE_REQUEST':
+      return cancelled || booking.rescheduleStatus !== 'pending';
+    default:
+      return false;
+  }
+}
+
 /**
  * The reschedule request line in the notification list. Requests store the
  * new time and the mentor's reply-by deadline ("A student asked to move

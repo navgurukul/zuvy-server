@@ -3,8 +3,16 @@ import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, Matches, Min } from 'class-validator';
 import { MENTOR_DASHBOARD_RANGES, MentorDashboardRange } from './overview.dto';
 
-/** Status filter values, as shown in the admin dashboard. */
+/**
+ * Status filter values. upcoming, action_needed, completed, no_show (Missed)
+ * and cancelled are the session statuses of the table tabs
+ * (admin/session-status.ts). scheduled, in_progress, missed and
+ * reschedule_pending match the lifecycle state, as before.
+ */
 export const EXPORT_STATUS_FILTERS = [
+  'upcoming',
+  'action_needed',
+  'no_show',
   'scheduled',
   'in_progress',
   'completed',

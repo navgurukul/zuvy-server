@@ -25,6 +25,15 @@ import {
 } from './admin-mentor-session.service';
 import { ExportSessionsQueryDto } from './dto/export-sessions.dto';
 import { SessionListTab, SessionsListQueryDto } from './dto/sessions-list.dto';
+import {
+  ADMIN_SESSION_STATUS_LABELS,
+  RECORDING_READY_STATUS,
+  adminRecordingStatus,
+  mentorFeedbackParts,
+  sessionStatusIs,
+  sessionStatusOf,
+  statusOfFilter,
+} from './session-status';
 
 /** Longest date range one export may cover. */
 export const EXPORT_MAX_RANGE_DAYS = 366;
@@ -33,15 +42,6 @@ const IST_OFFSET = '+05:30';
 const DAY = 24 * 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
 
-const LIFECYCLE_LABELS: Record<string, string> = {
-  SCHEDULED: 'Scheduled',
-  IN_PROGRESS: 'In progress',
-  COMPLETED: 'Completed',
-  MISSED: 'Missed',
-  CANCELLED: 'Cancelled',
-  RESCHEDULE_PENDING: 'Reschedule pending',
-};
-
 const OUTCOME_LABELS: Record<string, string> = {
   BOTH_JOINED: 'Both joined',
   STUDENT_NO_SHOW: 'Student no-show',
@@ -49,7 +49,11 @@ const OUTCOME_LABELS: Record<string, string> = {
   NOBODY_JOINED: 'Nobody joined',
 };
 
-/** CSV header for the frontend: key in each session object -> column title. */
+/**
+ * CSV header for the frontend: key in each session object -> column title.
+ * Order as in the C3 design: the main columns, then "also included, to the
+ * right".
+ */
 export const EXPORT_COLUMNS = [
   { key: 'bookingId', label: 'Booking ID' },
   { key: 'course', label: 'Course' },
@@ -67,16 +71,18 @@ export const EXPORT_COLUMNS = [
   { key: 'joinStatus', label: 'Join status' },
   { key: 'mentorJoinedAt', label: 'Mentor joined at' },
   { key: 'studentJoinedAt', label: 'Student joined at' },
-  { key: 'bookedAt', label: 'Booked at' },
-  { key: 'cancelledBy', label: 'Cancelled by' },
-  { key: 'cancellationAskedBy', label: 'Cancellation requested by' },
-  { key: 'cancellationCategory', label: 'Cancellation category' },
-  { key: 'cancellationReason', label: 'Cancellation reason' },
   { key: 'mentorRating', label: 'Mentor rating' },
   { key: 'studentRating', label: 'Student rating' },
-  { key: 'mentorFeedback', label: 'Mentor feedback' },
-  { key: 'studentFeedback', label: 'Student feedback' },
   { key: 'recordingUrl', label: 'Recording URL' },
+  { key: 'bookedAt', label: 'Booked at' },
+  { key: 'cancelledBy', label: 'Cancelled by' },
+  { key: 'cancellationAskedBy', label: 'Cancel requested by' },
+  { key: 'cancellationCategory', label: 'Cancel reason' },
+  { key: 'cancellationReason', label: 'Cancellation note' },
+  { key: 'recordingStatus', label: 'Recording status' },
+  { key: 'mentorNotes', label: 'Mentor notes' },
+  { key: 'areasToImprove', label: 'Areas to improve' },
+  { key: 'studentFeedback', label: 'Student feedback' },
 ] as const;
 
 /** "2026-10-18" in IST. */
@@ -226,35 +232,47 @@ export function daySessionState(
   return { status, attendance, canCancel };
 }
 
-const isCancelledSql = sql`(COALESCE(${zuvyMentorSlotBooking.status}, '') = 'cancelled' OR COALESCE(${zuvyMentorSlotBooking.sessionLifecycleState}, '') = 'CANCELLED')`;
-
-/** Latest Drive link of the session's recording, if any. */
+/** The finished upload's Drive link (the Watch link), if any. */
 const latestRecordingUrlSql = sql<string | null>`(
   SELECT ${zuvyMentorSessionRecordings.driveLink}
   FROM ${zuvyMentorSessionRecordings}
   WHERE ${zuvyMentorSessionRecordings.mentorBookingId} = ${zuvyMentorSlotBooking.id}
+    AND ${zuvyMentorSessionRecordings.status} = ${RECORDING_READY_STATUS}
     AND ${zuvyMentorSessionRecordings.driveLink} IS NOT NULL
   ORDER BY ${zuvyMentorSessionRecordings.id} DESC
   LIMIT 1
 )`;
 
+/** Worker status of the session's best recording row (finished one first). */
+const recordingStatusSql = sql<string | null>`(
+  SELECT ${zuvyMentorSessionRecordings.status}
+  FROM ${zuvyMentorSessionRecordings}
+  WHERE ${zuvyMentorSessionRecordings.mentorBookingId} = ${zuvyMentorSlotBooking.id}
+  ORDER BY (${zuvyMentorSessionRecordings.status} = ${RECORDING_READY_STATUS} AND ${zuvyMentorSessionRecordings.driveLink} IS NOT NULL) DESC,
+    ${zuvyMentorSessionRecordings.id} DESC
+  LIMIT 1
+)`;
+
+/** "Has recording": the recording is ready to watch. */
 const hasRecordingSql = sql`EXISTS (
   SELECT 1 FROM ${zuvyMentorSessionRecordings}
   WHERE ${zuvyMentorSessionRecordings.mentorBookingId} = ${zuvyMentorSlotBooking.id}
+    AND ${zuvyMentorSessionRecordings.status} = ${RECORDING_READY_STATUS}
     AND ${zuvyMentorSessionRecordings.driveLink} IS NOT NULL
 )`;
 
 /**
- * Status tabs of the sessions table. No-shows are MISSED sessions (the
- * attendance job sets MISSED whenever someone didn't join).
+ * Status tabs of the sessions table: one session status each
+ * (admin/session-status.ts, same rules as the mentor Sessions page). No-shows
+ * are the Missed sessions. Every session is in exactly one tab.
  */
-export function tabConditions(now: Date): Record<SessionListTab, SQL> {
-  const lifecycle = sql`COALESCE(${zuvyMentorSlotBooking.sessionLifecycleState}, '')`;
+export function tabConditions(_now?: Date): Record<SessionListTab, SQL> {
   return {
-    upcoming: sql`(NOT ${isCancelledSql} AND ${zuvyMentorSlotAvailability.slotStartDateTime} > ${now.toISOString()} AND ${lifecycle} NOT IN ('COMPLETED', 'MISSED'))`,
-    completed: sql`(NOT ${isCancelledSql} AND ${lifecycle} = 'COMPLETED')`,
-    no_show: sql`(NOT ${isCancelledSql} AND ${lifecycle} = 'MISSED')`,
-    cancelled: isCancelledSql,
+    upcoming: sessionStatusIs('upcoming'),
+    action_needed: sessionStatusIs('action_needed'),
+    completed: sessionStatusIs('completed'),
+    no_show: sessionStatusIs('missed'),
+    cancelled: sessionStatusIs('cancelled'),
   };
 }
 
@@ -305,6 +323,9 @@ export class AdminMentorSessionExportService {
           slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
           status: zuvyMentorSlotBooking.status,
           lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
+          rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
+          isZoomMeet: zuvyMentorSlotBooking.isZoomMeet,
+          zoomMeetingId: zuvyMentorSlotBooking.zoomMeetingId,
           mentorJoinedAt: zuvyMentorSlotBooking.mentorJoinedAt,
           studentJoinedAt: zuvyMentorSlotBooking.studentJoinedAt,
           bookedAt: zuvyMentorSlotBooking.bookedAt,
@@ -317,6 +338,7 @@ export class AdminMentorSessionExportService {
           mentorFeedback: zuvyMentorSlotBooking.mentorFeedback,
           studentFeedback: zuvyMentorSlotBooking.studentFeedback,
           recordingUrl: latestRecordingUrlSql,
+          recordingWorkerStatus: recordingStatusSql,
         })
         .from(zuvyMentorSlotBooking)
         .$dynamic(),
@@ -338,6 +360,8 @@ export class AdminMentorSessionExportService {
       const cancelled =
         r.status === 'cancelled' || r.lifecycleState === 'CANCELLED';
       const credit = credits.get(String(r.studentId));
+      const sessionStatus = sessionStatusOf(r);
+      const feedback = mentorFeedbackParts(r.mentorFeedback);
 
       return {
         bookingId: r.bookingId,
@@ -352,11 +376,8 @@ export class AdminMentorSessionExportService {
         sessionDate: istDate(slotStart),
         start: istTime(slotStart),
         end: istTime(slotEnd),
-        status: cancelled
-          ? 'Cancelled'
-          : (LIFECYCLE_LABELS[r.lifecycleState ?? ''] ??
-            r.lifecycleState ??
-            null),
+        // Upcoming / Action needed / Completed / Missed / Cancelled
+        status: ADMIN_SESSION_STATUS_LABELS[sessionStatus],
         joinStatus:
           joinStatus(
             {
@@ -383,8 +404,22 @@ export class AdminMentorSessionExportService {
         mentorRating: r.mentorRating ?? null,
         studentRating: r.studentRating ?? null,
         mentorFeedback: feedbackText(r.mentorFeedback) || null,
+        mentorNotes: feedback.notes,
+        areasToImprove: feedback.areasToImprove,
         studentFeedback: feedbackText(r.studentFeedback) || null,
         recordingUrl: r.recordingUrl ?? null,
+        // ready | processing | unavailable | not_applicable
+        recordingStatus: adminRecordingStatus(
+          {
+            sessionStatus,
+            slotEnd,
+            hasZoomMeeting: r.isZoomMeet !== false && !!r.zoomMeetingId,
+            recording: r.recordingWorkerStatus
+              ? { status: r.recordingWorkerStatus, url: r.recordingUrl }
+              : null,
+          },
+          now,
+        ),
       };
     });
 
@@ -453,6 +488,7 @@ export class AdminMentorSessionExportService {
         .select({
           all: sql<number>`COUNT(*)::int`,
           upcoming: sql<number>`COUNT(*) FILTER (WHERE ${tabs.upcoming})::int`,
+          action_needed: sql<number>`COUNT(*) FILTER (WHERE ${tabs.action_needed})::int`,
           completed: sql<number>`COUNT(*) FILTER (WHERE ${tabs.completed})::int`,
           no_show: sql<number>`COUNT(*) FILTER (WHERE ${tabs.no_show})::int`,
           cancelled: sql<number>`COUNT(*) FILTER (WHERE ${tabs.cancelled})::int`,
@@ -475,6 +511,11 @@ export class AdminMentorSessionExportService {
           slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
           bookingStatus: zuvyMentorSlotBooking.status,
           lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
+          rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
+          isZoomMeet: zuvyMentorSlotBooking.isZoomMeet,
+          zoomMeetingId: zuvyMentorSlotBooking.zoomMeetingId,
+          studentRemoved: ctx.studentRemoved,
+          mentorRemoved: ctx.mentorRemoved,
           completedAt: zuvyMentorSlotBooking.completedAt,
           cancelledBy: zuvyMentorSlotBooking.cancelledBy,
           cancellationAskedBy: zuvyMentorSlotBooking.cancellationAskedBy,
@@ -491,6 +532,7 @@ export class AdminMentorSessionExportService {
           mentorRating: zuvyMentorSlotBooking.mentorRating,
           studentRating: zuvyMentorSlotBooking.studentRating,
           recordingUrl: latestRecordingUrlSql,
+          recordingWorkerStatus: recordingStatusSql,
           hasRecordingRow: sql<boolean>`EXISTS (
             SELECT 1 FROM ${zuvyMentorSessionRecordings}
             WHERE ${zuvyMentorSessionRecordings.mentorBookingId} = ${zuvyMentorSlotBooking.id}
@@ -519,6 +561,11 @@ export class AdminMentorSessionExportService {
       const cancelled =
         r.bookingStatus === 'cancelled' || r.lifecycleState === 'CANCELLED';
       const credit = credits.get(String(r.studentId));
+      const sessionStatus = sessionStatusOf({
+        status: r.bookingStatus,
+        lifecycleState: r.lifecycleState,
+        rescheduleStatus: r.rescheduleStatus,
+      });
 
       const state = cancelled
         ? { status: 'cancelled', attendance: null, canCancel: false }
@@ -555,15 +602,19 @@ export class AdminMentorSessionExportService {
         bootcampId: r.bootcampId ?? null,
         courseName: r.courseName ?? null,
         batchName: r.batchName ?? null,
+        // upcoming | action_needed | completed | missed | cancelled
+        sessionStatus,
         mentor: {
           id: r.mentorId?.toString(),
           name: r.mentorName ?? null,
           email: r.mentorEmail ?? null,
+          removed: r.mentorRemoved === true,
         },
         student: {
           id: r.studentId?.toString(),
           name: r.studentName ?? null,
           email: r.studentEmail ?? null,
+          removed: r.studentRemoved === true,
         },
         cancelledBy: r.cancelledBy ?? null,
         cancellationAskedBy: r.cancellationAskedBy ?? null,
@@ -582,6 +633,18 @@ export class AdminMentorSessionExportService {
           mentorToStudent: r.mentorRating ?? null,
         },
         recording,
+        // ready | processing | unavailable | not_applicable
+        recordingStatus: adminRecordingStatus(
+          {
+            sessionStatus,
+            slotEnd,
+            hasZoomMeeting: r.isZoomMeet !== false && !!r.zoomMeetingId,
+            recording: r.recordingWorkerStatus
+              ? { status: r.recordingWorkerStatus, url: r.recordingUrl }
+              : null,
+          },
+          now,
+        ),
         ...state,
       };
     });
@@ -594,6 +657,7 @@ export class AdminMentorSessionExportService {
       counts: counts ?? {
         all: 0,
         upcoming: 0,
+        action_needed: 0,
         completed: 0,
         no_show: 0,
         cancelled: 0,
@@ -663,6 +727,16 @@ export class AdminMentorSessionExportService {
       LIMIT 1
     )`;
 
+    // Removed from the course: no enrolment in it, dropped out, or the user
+    // is gone. Mentor: profile no longer active, or the user is gone.
+    const studentRemoved = sql<boolean>`(${studentUser.id} IS NULL OR NOT EXISTS (
+      SELECT 1 FROM ${zuvyBatchEnrollments}
+      WHERE ${zuvyBatchEnrollments.userId} = ${zuvyMentorSlotBooking.studentUserId}
+        AND ${zuvyBatchEnrollments.bootcampId} = ${courseId}
+        AND COALESCE(${zuvyBatchEnrollments.status}, 'active') <> 'dropout'
+    ))`;
+    const mentorRemoved = sql<boolean>`(${mentorUser.id} IS NULL OR COALESCE(${zuvyMentorSlotManagement.status}, 'active') <> 'active')`;
+
     const conditions: SQL[] = [
       eq(zuvyMentorSlotBooking.organizationId, query.orgId),
       gte(zuvyMentorSlotAvailability.slotStartDateTime, rangeStart),
@@ -698,6 +772,8 @@ export class AdminMentorSessionExportService {
       studentUser,
       batchName,
       courseId,
+      studentRemoved,
+      mentorRemoved,
       where: and(...conditions),
     };
   }
@@ -711,6 +787,13 @@ export class AdminMentorSessionExportService {
     const notCancelled = sql`NOT (${isCancelled})`;
     const lifecycle = (state: string) =>
       and(eq(b.sessionLifecycleState, state), notCancelled);
+
+    // upcoming / action_needed / completed / no_show / cancelled: the same
+    // session status as the table tabs.
+    if (status && status !== 'missed') {
+      const sessionStatus = statusOfFilter(status);
+      if (sessionStatus) return sessionStatusIs(sessionStatus);
+    }
 
     switch (status) {
       case undefined:
