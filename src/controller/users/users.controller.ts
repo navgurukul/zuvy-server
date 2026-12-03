@@ -176,6 +176,7 @@ export class UsersController {
     }
   }
 
+  // Note: Omit @RequirePermissions('read_user_roles')
   @Get('get/all/roles/:orgId')
   @ApiOperation({
     summary: 'Get all user roles',
