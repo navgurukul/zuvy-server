@@ -232,12 +232,35 @@ export class AdminMentorSessionsService {
    * and must always name the course: without one there is nothing to check
    * the grant against.
    */
+  // private async assertMentorshipAccess(
+  //   user: AdminRequester,
+  //   orgId: number | null,
+  //   bootcampId: number | null | undefined,
+  // ) {
+  //   const isOrgAdmin = this.isOrgAdmin(user);
+  //   if (!isOrgAdmin && !bootcampId) {
+  //     throw new ForbiddenException(
+  //       'Select a course to view mentorship sessions.',
+  //     );
+  //   }
+
+  //   await this.assertMentorshipEnabled(bootcampId);
+  //   if (isOrgAdmin) return;
+
+  //   if (!(await this.hasViewMentorship(user, orgId, bootcampId))) {
+  //     throw new ForbiddenException(
+  //       'You do not have permission to view mentorship for this course.',
+  //     );
+  //   }
+  // }
+
   private async assertMentorshipAccess(
     user: AdminRequester,
     orgId: number | null,
     bootcampId: number | null | undefined,
   ) {
     const isOrgAdmin = this.isOrgAdmin(user);
+
     if (!isOrgAdmin && !bootcampId) {
       throw new ForbiddenException(
         'Select a course to view mentorship sessions.',
@@ -245,13 +268,6 @@ export class AdminMentorSessionsService {
     }
 
     await this.assertMentorshipEnabled(bootcampId);
-    if (isOrgAdmin) return;
-
-    if (!(await this.hasViewMentorship(user, orgId, bootcampId))) {
-      throw new ForbiddenException(
-        'You do not have permission to view mentorship for this course.',
-      );
-    }
   }
 
   /**
