@@ -25,6 +25,7 @@ import {
 import { NotificationEmailService } from 'src/notification/email/email.service';
 import { MentorSlotService } from '../mentor-slot.service';
 import { ZoomService } from 'src/services/zoom/zoom.service';
+import { ADMIN_ZOOM_NAME_SUFFIX } from '../attendance/mentor-attendance.util';
 import { MentorDashboardRange } from './dto/overview.dto';
 
 /** A session shows from this many minutes before it starts... */
@@ -720,19 +721,30 @@ export class AdminMentorSessionService {
   }
 
   /**
-   * The admin's own link into a live mentor session.
+   * The admin's own link into a live mentor session, to watch who joins and
+   * when. Mentorship meetings have registration and a waiting room on, so the
+   * plain join link asks an admin to register and then wait to be admitted.
    *
-   * The plain join link makes an admin fill Zoom's registration form and then
-   * wait in the waiting room (only the invited student skips it). Instead the
-   * admin is registered on the meeting with their own name and email, and
-   * their personal registrant link is returned: it skips the form, and
-   * registrants are let straight in. Zoom matches them to neither the mentor
-   * nor the student, so joining never counts as the mentor or student
-   * joining. The host (start) link is never given out.
+   * joinAs:
+   *  - 'cohost': the admin has a licensed Zoom seat in our account. They're
+   *    added as an alternative host of the meeting, so they join with host
+   *    rights at any time (even before the mentor), with no registration
+   *    form or waiting room. With the app scope user:read:zak:admin the link
+   *    starts the meeting in their own name without signing in; otherwise
+   *    it's the join link and they must be signed in to Zoom as themselves
+   *    (signInRequired, message).
+   *  - 'registrant': no licensed seat. The meeting is set to let people in
+   *    any time with no waiting room, and the admin is registered, so their
+   *    own link opens it as "<name> (Zuvy admin)" with no registration form,
+   *    without host controls.
+   *  - 'participant': Zoom wouldn't register them; the meeting's link
+   *    (registered false; Zoom asks for their name and email).
+   * The mentor's host (start) link is never given out. Admins are never
+   * counted as the mentor or the student: live status and the attendance job
+   * match the mentor by the meeting host's id/email and leave admins out.
    *
    * Open from 10 min before start until 15 min after the end (the Live now
-   * window). If Zoom can't register the admin, the plain link comes back with
-   * registered: false, so the page can say the mentor may have to admit them.
+   * window).
    */
   async getAdminJoinLink(
     user: RequestUser,
@@ -827,37 +839,114 @@ export class AdminMentorSessionService {
       serverTime: now.toISOString(),
     };
 
-    if (session.zoomMeetingId) {
-      const [admin] = await db
-        .select({ name: users.name, email: users.email })
-        .from(users)
-        .where(eq(users.id, BigInt(user.id)))
-        .limit(1);
-      if (admin?.email) {
-        const registered = await this.zoomService.addMeetingRegistrant(
-          String(session.zoomMeetingId),
-          {
-            email: admin.email,
-            firstName: (admin.name || admin.email.split('@')[0]).trim(),
-            // Shown after the name in Zoom, so the mentor knows who it is.
-            lastName: '(Zuvy admin)',
-          },
-        );
-        if (registered.success && registered.data?.joinUrl) {
-          return { ...base, url: registered.data.joinUrl, registered: true };
+    const meetingId = session.zoomMeetingId
+      ? String(session.zoomMeetingId)
+      : null;
+    const [admin] = meetingId
+      ? await db
+          .select({ name: users.name, email: users.email })
+          .from(users)
+          .where(eq(users.id, BigInt(user.id)))
+          .limit(1)
+      : [];
+    const email = admin?.email?.trim();
+
+    // 1. Licensed Zoom user in our account: co-host (alternative host).
+    if (meetingId && email && (await this.zoomService.isLicensedUser(email))) {
+      const cohost = await this.zoomService.addAlternativeHost(
+        meetingId,
+        email,
+      );
+      if (cohost.success && cohost.data?.joinUrl) {
+        // With the app scope user:read:zak:admin, a start link in the admin's
+        // own name: opens with host rights, no Zoom sign-in needed.
+        const zak = await this.zoomService.getUserZak(email);
+        if (zak.success && zak.token) {
+          return {
+            ...base,
+            url: `https://zoom.us/s/${encodeURIComponent(meetingId)}?zak=${encodeURIComponent(zak.token)}`,
+            joinAs: 'cohost' as const,
+            registered: true,
+            signInRequired: false,
+            message: null,
+          };
         }
+        return {
+          ...base,
+          url: cohost.data.joinUrl,
+          joinAs: 'cohost' as const,
+          registered: true,
+          signInRequired: true,
+          message: `You're a co-host of this session. Sign in to Zoom as ${email} to join with host controls (no registration or waiting room).`,
+        };
+      }
+      this.logger.warn(
+        `Admin ${user.id} could not be made co-host of booking ${bookingId}'s meeting: ${cohost.error}`,
+      );
+    }
+
+    // 2. Any other admin: make sure the meeting lets people in any time with
+    // no waiting room (older bookings were made with the waiting room on),
+    // then register the admin so they join as "<name> (Zuvy admin)" with no
+    // registration form. Zoom then reports their email, so they're never
+    // taken for the student.
+    let openJoinUrl: string | null = null;
+    if (meetingId) {
+      const open =
+        await this.zoomService.reaffirmMentorMeetingAccessSettings(meetingId);
+      if (open.success && open.data?.joinUrl) {
+        openJoinUrl = open.data.joinUrl;
+      } else {
         this.logger.warn(
-          `Admin ${user.id} could not be registered on booking ${bookingId}'s meeting: ${registered.error}`,
+          `Could not open booking ${bookingId}'s meeting for admin ${user.id}: ${open.error}`,
         );
       }
     }
+    if (meetingId && email) {
+      const registered = await this.zoomService.addMeetingRegistrant(
+        meetingId,
+        {
+          email,
+          firstName: (admin.name || email.split('@')[0]).trim(),
+          // Shown after the name in Zoom, so the mentor knows who it is.
+          lastName: ADMIN_ZOOM_NAME_SUFFIX,
+        },
+      );
+      if (registered.success && registered.data?.joinUrl) {
+        return {
+          ...base,
+          url: registered.data.joinUrl,
+          joinAs: 'registrant' as const,
+          registered: true,
+          signInRequired: false,
+          message: openJoinUrl
+            ? `You join as "${(admin.name || email.split('@')[0]).trim()} ${ADMIN_ZOOM_NAME_SUFFIX}", without host controls. You can join even if the mentor hasn't started the meeting.`
+            : "You join without host controls. If the mentor hasn't started the meeting yet, you may have to wait.",
+        };
+      }
+      this.logger.warn(
+        `Admin ${user.id} could not be registered on booking ${bookingId}'s meeting: ${registered.error}`,
+      );
+    }
 
-    if (!session.meetingLink) {
+    // 3. Zoom wouldn't register the admin: the meeting's link (Zoom may ask
+    // for their name and email).
+    const url = openJoinUrl ?? session.meetingLink;
+    if (!url) {
       throw new BadRequestException(
         "Couldn't get a join link from Zoom. Try again in a moment.",
       );
     }
-    return { ...base, url: session.meetingLink, registered: false };
+    return {
+      ...base,
+      url,
+      joinAs: 'participant' as const,
+      registered: false,
+      signInRequired: false,
+      message: openJoinUrl
+        ? "Zoom couldn't register you, so it will ask for your name and email. You can join even if the mentor hasn't started the meeting."
+        : "Zoom couldn't register you, so it may ask you to register and the mentor may need to admit you from the waiting room.",
+    };
   }
 
   /** Visible for tests: works out phase and attention for one session at `now`. */

@@ -3034,6 +3034,9 @@ export const zuvyMentorSlotBooking = main.table(
     /*Google Calendar Integration  */
     googleEventId: varchar('google_event_id', { length: 255 }),
     meetingLink: varchar('meeting_link', { length: 500 }),
+    // The student's own registered Zoom link (no registration form; joins
+    // under their name and email). Only ever shown to the booking's student.
+    studentJoinUrl: text('student_join_url'),
 
     /* Zoom Integration */
     isZoomMeet: boolean('is_zoom_meet').default(true),

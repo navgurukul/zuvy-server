@@ -44,7 +44,16 @@ import {
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { CreateSlotDto } from './dto/create-slot.dto';
-import { withoutHostZoomFields } from './booking-response.util';
+import {
+  studentMeetingLink,
+  withoutHostZoomFields,
+  withoutStudentJoinUrl,
+} from './booking-response.util';
+import {
+  BookingEmailInput,
+  buildMentorBookingEmail,
+  buildStudentBookingEmail,
+} from './booking-email.util';
 import { GoogleCalendarService } from 'src/integrations/google/google-calendar.service';
 import { NotificationService } from '../notification/notification.service';
 import { NotificationType } from '../notification/notification.types';
@@ -133,7 +142,10 @@ export class MentorSlotService {
     if (booking.mentorUserId === userId) {
       return booking.zoomStartUrl;
     }
-    return booking.meetingLink;
+    // The student's own registered link only goes to the booking's student.
+    return booking.studentUserId === userId
+      ? studentMeetingLink(booking)
+      : booking.meetingLink;
   }
 
   private async syncZoomLicenseState() {
@@ -938,13 +950,13 @@ export class MentorSlotService {
       }
 
       const [mentorUser] = await trx
-        .select({ email: users.email })
+        .select({ email: users.email, name: users.name })
         .from(users)
         .where(eq(users.id, mentorProfile.mentorUserId))
         .limit(1);
 
       const [studentUser] = await trx
-        .select({ email: users.email })
+        .select({ email: users.email, name: users.name })
         .from(users)
         .where(eq(users.id, BigInt(studentId)))
         .limit(1);
@@ -1023,13 +1035,22 @@ export class MentorSlotService {
         slot,
         mentorProfile,
         mentorEmail: mentorUser.email as string,
+        mentorName: (mentorUser.name as string | null | undefined) ?? null,
         studentEmail: studentUser?.email as string | undefined,
+        studentName: (studentUser?.name as string | null | undefined) ?? null,
         credits,
       };
     });
 
-    const { createdBooking, slot, mentorProfile, mentorEmail, studentEmail } =
-      reserved;
+    const {
+      createdBooking,
+      slot,
+      mentorProfile,
+      mentorEmail,
+      mentorName,
+      studentEmail,
+      studentName,
+    } = reserved;
     const slotStartDateTime = new Date(slot.slotStartDateTime);
     const slotEndDateTime = new Date(slot.slotEndDateTime);
 
@@ -1045,6 +1066,7 @@ export class MentorSlotService {
       password?: string;
       meetingId?: string;
       uuid?: string;
+      studentJoinUrl?: string;
     } = {};
 
     try {
@@ -1065,26 +1087,16 @@ export class MentorSlotService {
         settings: {
           host_video: true,
           participant_video: true,
-          join_before_host: false,
           mute_upon_entry: true,
           watermark: false,
           use_pmi: false,
-          approval_type: 0,
-          // Recognized by Zoom as "invited" for the host's waiting-room
-          // policy (participants_to_place_in_waiting_room = 2), so the
-          // student bypasses the waiting room instead of needing manual
-          // admission.
+          // See ZoomService.buildMentorMeetingAccessSettings: everyone joins
+          // any time, even before the mentor, with no waiting room. The
+          // student is registered below, so their own link skips the form.
+          ...this.zoomService.buildMentorMeetingAccessSettings(),
           meeting_invitees: studentEmail ? [{ email: studentEmail }] : [],
           audio: 'both',
           auto_recording: 'cloud',
-          waiting_room: true,
-          // `mode: 'custom'` is required or Zoom ignores who_goes_to_waiting_room.
-          // Lets the invited student (meeting_invitees below) bypass the
-          // waiting room while everyone else waits.
-          waiting_room_options: {
-            mode: 'custom',
-            who_goes_to_waiting_room: 'users_not_on_invite',
-          },
           alternative_hosts: mentorEmail,
         },
       };
@@ -1092,6 +1104,7 @@ export class MentorSlotService {
       const zoomResponse = await this.zoomService.createMeetingForUser(
         mentorEmail,
         zoomMeetingData,
+        { accessPolicy: 'open' },
       );
 
       if (!zoomResponse.success) {
@@ -1138,6 +1151,29 @@ export class MentorSlotService {
       }
 
       meeting.uuid = meetingDetails.data.uuid;
+
+      // Register the student, so their own link opens the meeting under their
+      // name and email with no registration form. Not fatal: without it the
+      // student gets the meeting's link and Zoom asks them to register.
+      if (studentEmail) {
+        try {
+          const registered = await this.zoomService.addMeetingRegistrant(
+            meeting.meetingId,
+            {
+              email: studentEmail,
+              firstName: (studentName || studentEmail.split('@')[0]).trim(),
+            },
+          );
+          if (!registered.success || !registered.data?.joinUrl) {
+            throw new Error(registered.error ?? 'no join link returned');
+          }
+          meeting.studentJoinUrl = registered.data.joinUrl;
+        } catch (registerError: any) {
+          this.logger.warn(
+            `Booking ${createdBooking.id}: could not register the student on Zoom meeting ${meeting.meetingId}: ${registerError.message}`,
+          );
+        }
+      }
     } catch (error: any) {
       this.logger.error(`Zoom meeting creation failed: ${error.message}`);
       await this.deleteZoomMeetingQuietly(meeting.meetingId, createdBooking.id);
@@ -1168,6 +1204,7 @@ export class MentorSlotService {
           .update(zuvyMentorSlotBooking)
           .set({
             meetingLink: meeting.joinUrl ?? null,
+            studentJoinUrl: meeting.studentJoinUrl ?? null,
             isZoomMeet: true,
             zoomStartUrl: meeting.startUrl ?? null,
             zoomPassword: meeting.password ?? null,
@@ -1261,7 +1298,8 @@ export class MentorSlotService {
     const { credits } = reserved;
     const bookingResponse = {
       ...withoutHostZoomFields(createdBooking),
-      meetingLink: meeting.joinUrl,
+      // The student's own registered link when Zoom registered them.
+      meetingLink: meeting.studentJoinUrl ?? meeting.joinUrl,
       // Kept for existing screens; `credits` has the full picture.
       remainingCredits: credits.creditsLeft,
       nextEligible: credits.nextEligibleDate,
@@ -1341,7 +1379,52 @@ export class MentorSlotService {
       )
       .catch((err) => this.logger.error(`team email failed: ${err.message}`));
 
+    // Confirmation emails to the student and the mentor (never blocks or
+    // fails the booking).
+    void this.sendBookingConfirmationEmails({
+      studentName,
+      studentEmail,
+      mentorName,
+      mentorEmail,
+      sessionTime: slotDate,
+      studentJoinUrl: meeting.studentJoinUrl ?? meeting.joinUrl ?? null,
+      appBaseUrl: process.env.ZUVY_BASH_URL ?? null,
+    });
+
     return bookingResponse;
+  }
+
+  /**
+   * Booking confirmation to the student (their own Join link) and the mentor
+   * (start from their Zuvy Sessions page). Rule numbers come from the config.
+   * Errors are logged only.
+   */
+  private async sendBookingConfirmationEmails(
+    input: Omit<BookingEmailInput, 'noticeHours' | 'joinOpenMinutes'>,
+  ) {
+    try {
+      const config = await this.mentorshipConfig.get();
+      const full: BookingEmailInput = {
+        ...input,
+        noticeHours: config.noticeHours,
+        joinOpenMinutes: config.joinOpenMinutes,
+      };
+      for (const email of [
+        buildStudentBookingEmail(full),
+        buildMentorBookingEmail(full),
+      ]) {
+        if (!email) continue;
+        await this.emailService
+          .sendEmail(email.to, email.subject, email.template, email.data)
+          .catch((err) =>
+            this.logger.error(
+              `Booking confirmation email failed: ${err.message}`,
+            ),
+          );
+      }
+    } catch (error: any) {
+      this.logger.error(`Booking confirmation emails failed: ${error.message}`);
+    }
   }
 
   /**
@@ -3658,7 +3741,7 @@ export class MentorSlotService {
     return {
       slot,
       bookings: bookings.map((b) => ({
-        ...b,
+        ...(b.studentUserId === userIdBigInt ? b : withoutStudentJoinUrl(b)),
         meetingLink: this.mapMeetingLink(b, userIdBigInt),
       })),
     };
@@ -3784,7 +3867,9 @@ export class MentorSlotService {
 
     return {
       booking: {
-        ...(isMentor ? booking : withoutHostZoomFields(booking)),
+        ...(isMentor
+          ? withoutStudentJoinUrl(booking)
+          : withoutHostZoomFields(booking)),
         meetingLink: this.mapMeetingLink(booking, userIdBigInt),
       },
       slot,
@@ -3806,7 +3891,7 @@ export class MentorSlotService {
 
     return bookings.map((b) => ({
       ...withoutHostZoomFields(b),
-      meetingLink: b.meetingLink,
+      meetingLink: studentMeetingLink(b),
     }));
   }
 
