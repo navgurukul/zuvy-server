@@ -223,6 +223,57 @@ describe('AdminMentorSessionService', () => {
       ).toBe('both_left');
     });
 
+    it('mentor left and student never joined (5+ min in): student_not_joined, on the attention list', () => {
+      const out: any = live(MENTOR_JOINED, null, [
+        iv('MENTOR', '13:58', '14:03'),
+      ]);
+      expect(out.joinStatus).toBe('student_not_joined');
+      expect(out.needsAttention).toBe(true);
+      expect(out.notJoined).toEqual(['student']);
+      // The per-person fields still say the mentor left.
+      expect(out.mentor).toMatchObject({ joined: true, inMeeting: false });
+    });
+
+    it('mentor left in the first 5 minutes, student not in yet: mentor_left (not on the list yet)', () => {
+      const out: any = live(
+        MENTOR_JOINED,
+        null,
+        [iv('MENTOR', '13:58', '14:01')],
+        '14:03',
+      );
+      expect(out.joinStatus).toBe('mentor_left');
+      expect(out.needsAttention).toBe(false);
+    });
+
+    it('anything on the attention list reads as a *_not_joined status', () => {
+      const notJoinedStatuses = [
+        'mentor_not_joined',
+        'student_not_joined',
+        'no_one_joined',
+      ];
+      const states: Array<[Date | null, any[]]> = [
+        [null, []],
+        [MENTOR_JOINED, [iv('MENTOR', '13:58')]],
+        [MENTOR_JOINED, [iv('MENTOR', '13:58', '14:03')]],
+      ];
+      for (const [m, mi] of states) {
+        for (const [s, si] of states) {
+          for (const hhmm of ['14:02', '14:10', '14:50']) {
+            const studentIntervals = si.map((i: any) => ({
+              ...i,
+              participantRole: 'STUDENT',
+            }));
+            const out: any = live(m, s, [...mi, ...studentIntervals], hhmm);
+            if (out.needsAttention) {
+              expect(notJoinedStatuses).toContain(out.joinStatus);
+            } else {
+              expect(notJoinedStatuses).not.toContain(out.joinStatus);
+            }
+          }
+        }
+      }
+    });
+
     it('rejoined after leaving: in the meeting again', () => {
       const out: any = live(MENTOR_JOINED, STUDENT_JOINED, [
         iv('MENTOR', '13:58', '14:05'),

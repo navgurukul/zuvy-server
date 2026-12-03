@@ -896,15 +896,19 @@ export class AdminMentorSessionService {
     const mentorLeft = mentorJoined && !mentor.inMeeting;
     const studentLeft = studentJoined && !student.inMeeting;
 
+    // Someone who never joined, 5+ min in, outranks someone who left, so a
+    // session on the attention list (needsAttention) always reads as one of
+    // the three *_not_joined statuses.
     let joinStatus: LiveJoinStatus;
     if (phase !== 'in_progress') joinStatus = phase;
     else if (mentor.inMeeting && student.inMeeting) joinStatus = 'in_progress';
+    else if (notJoined.length === 2) joinStatus = 'no_one_joined';
+    else if (notJoined.includes('mentor')) joinStatus = 'mentor_not_joined';
+    else if (notJoined.includes('student')) joinStatus = 'student_not_joined';
     else if (mentorLeft && studentLeft) joinStatus = 'both_left';
     else if (mentorLeft) joinStatus = 'mentor_left';
     else if (studentLeft) joinStatus = 'student_left';
-    else if (!attentionWindowOpen) joinStatus = 'waiting';
-    else if (!mentorJoined && !studentJoined) joinStatus = 'no_one_joined';
-    else joinStatus = mentorJoined ? 'student_not_joined' : 'mentor_not_joined';
+    else joinStatus = 'waiting';
 
     return {
       bookingId: r.bookingId,
@@ -923,7 +927,7 @@ export class AdminMentorSessionService {
       // Participant link only. Admins join with their own name; the host
       // (start) link is never returned, so an admin is never taken for the
       // mentor. To join without registering or waiting, the page asks
-      // GET .../:bookingId/join-link for the admin's own registrant link.
+      // POST .../:bookingId/join-link for the admin's own registrant link.
       meetingLink: r.meetingLink ?? null,
       // Per person: joined = joined at some point; inMeeting = in the meeting
       // now; joinedAt = first join; leftAt = last leave while not in it.
