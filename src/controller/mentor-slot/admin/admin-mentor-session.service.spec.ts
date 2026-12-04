@@ -14,6 +14,7 @@ jest.mock('../mentor-slot.service', () => ({ MentorSlotService: class {} }));
 jest.mock('src/notification/email/email.service', () => ({
   NotificationEmailService: class {},
 }));
+jest.mock('src/services/zoom/zoom.service', () => ({ ZoomService: class {} }));
 
 import {
   BadRequestException,
@@ -40,7 +41,11 @@ const row = (mentorJoinedAt: Date | null, studentJoinedAt: Date | null) => ({
 });
 
 describe('AdminMentorSessionService', () => {
-  const service = new AdminMentorSessionService({} as any, {} as any);
+  const service = new AdminMentorSessionService(
+    {} as any,
+    {} as any,
+    {} as any,
+  );
 
   describe('needsAttention at 2:05 PM', () => {
     it.each([
@@ -143,6 +148,357 @@ describe('AdminMentorSessionService', () => {
     });
   });
 
+  describe('who is in the meeting now (Zoom join/leave intervals)', () => {
+    const iv = (
+      role: 'MENTOR' | 'STUDENT' | 'UNMATCHED',
+      joined: string | null,
+      left: string | null = null,
+    ) => ({
+      participantRole: role,
+      joinedAt: joined ? at(joined) : null,
+      leftAt: left ? at(left) : null,
+    });
+    const live = (
+      m: Date | null,
+      s: Date | null,
+      intervals: any[],
+      hhmm = '14:20',
+    ) => service.toLiveSession({ ...row(m, s), intervals }, at(hhmm));
+
+    it('nobody joined: neither person is joined or in the meeting', () => {
+      for (const hhmm of ['13:55', '14:02', '14:20']) {
+        const out: any = live(null, null, [], hhmm);
+        expect(out.mentor).toMatchObject({
+          joined: false,
+          inMeeting: false,
+          joinedAt: null,
+        });
+        expect(out.student).toMatchObject({
+          joined: false,
+          inMeeting: false,
+          joinedAt: null,
+        });
+        expect(out.joinStatus).not.toBe('in_progress');
+      }
+    });
+
+    it('both in the meeting: in_progress', () => {
+      const out: any = live(MENTOR_JOINED, STUDENT_JOINED, [
+        iv('MENTOR', '13:58'),
+        iv('STUDENT', '14:01'),
+      ]);
+      expect(out.joinStatus).toBe('in_progress');
+      expect(out.mentor.inMeeting).toBe(true);
+      expect(out.student.inMeeting).toBe(true);
+    });
+
+    it('mentor joined then left: mentor_left with the leave time', () => {
+      const out: any = live(MENTOR_JOINED, STUDENT_JOINED, [
+        iv('MENTOR', '13:58', '14:10'),
+        iv('STUDENT', '14:01'),
+      ]);
+      expect(out.joinStatus).toBe('mentor_left');
+      expect(out.mentor).toMatchObject({
+        joined: true,
+        inMeeting: false,
+        joinedAt: MENTOR_JOINED.toISOString(),
+        leftAt: at('14:10').toISOString(),
+      });
+      // Left is not "never joined": no attention flag for it.
+      expect(out.notJoined).toEqual([]);
+    });
+
+    it('student left, and both left', () => {
+      expect(
+        live(MENTOR_JOINED, STUDENT_JOINED, [
+          iv('MENTOR', '13:58'),
+          iv('STUDENT', '14:01', '14:12'),
+        ]).joinStatus,
+      ).toBe('student_left');
+      expect(
+        live(MENTOR_JOINED, STUDENT_JOINED, [
+          iv('MENTOR', '13:58', '14:15'),
+          iv('STUDENT', '14:01', '14:12'),
+        ]).joinStatus,
+      ).toBe('both_left');
+    });
+
+    it('mentor left and student never joined (5+ min in): student_not_joined, on the attention list', () => {
+      const out: any = live(MENTOR_JOINED, null, [
+        iv('MENTOR', '13:58', '14:03'),
+      ]);
+      expect(out.joinStatus).toBe('student_not_joined');
+      expect(out.needsAttention).toBe(true);
+      expect(out.notJoined).toEqual(['student']);
+      // The per-person fields still say the mentor left.
+      expect(out.mentor).toMatchObject({ joined: true, inMeeting: false });
+    });
+
+    it('mentor left in the first 5 minutes, student not in yet: mentor_left (not on the list yet)', () => {
+      const out: any = live(
+        MENTOR_JOINED,
+        null,
+        [iv('MENTOR', '13:58', '14:01')],
+        '14:03',
+      );
+      expect(out.joinStatus).toBe('mentor_left');
+      expect(out.needsAttention).toBe(false);
+    });
+
+    it('anything on the attention list reads as a *_not_joined status', () => {
+      const notJoinedStatuses = [
+        'mentor_not_joined',
+        'student_not_joined',
+        'no_one_joined',
+      ];
+      const states: Array<[Date | null, any[]]> = [
+        [null, []],
+        [MENTOR_JOINED, [iv('MENTOR', '13:58')]],
+        [MENTOR_JOINED, [iv('MENTOR', '13:58', '14:03')]],
+      ];
+      for (const [m, mi] of states) {
+        for (const [s, si] of states) {
+          for (const hhmm of ['14:02', '14:10', '14:50']) {
+            const studentIntervals = si.map((i: any) => ({
+              ...i,
+              participantRole: 'STUDENT',
+            }));
+            const out: any = live(m, s, [...mi, ...studentIntervals], hhmm);
+            if (out.needsAttention) {
+              expect(notJoinedStatuses).toContain(out.joinStatus);
+            } else {
+              expect(notJoinedStatuses).not.toContain(out.joinStatus);
+            }
+          }
+        }
+      }
+    });
+
+    it('rejoined after leaving: in the meeting again', () => {
+      const out: any = live(MENTOR_JOINED, STUDENT_JOINED, [
+        iv('MENTOR', '13:58', '14:05'),
+        iv('MENTOR', '14:07'),
+        iv('STUDENT', '14:01'),
+      ]);
+      expect(out.joinStatus).toBe('in_progress');
+      expect(out.mentor.leftAt).toBeNull();
+    });
+
+    it('an admin or guest in the meeting counts as nobody', () => {
+      const out: any = live(null, null, [iv('UNMATCHED', '14:01')]);
+      expect(out.mentor.joined).toBe(false);
+      expect(out.student.joined).toBe(false);
+      expect(out.joinStatus).toBe('no_one_joined');
+    });
+
+    it('first-join time only (no intervals yet): treated as in the meeting', () => {
+      const out: any = live(MENTOR_JOINED, STUDENT_JOINED, []);
+      expect(out.joinStatus).toBe('in_progress');
+      expect(out.mentor.inMeeting).toBe(true);
+    });
+  });
+
+  describe('getAdminJoinLink', () => {
+    const MIN = 60 * 1000;
+    const orgAdmin = { id: 7, roles: ['admin'], orgId: 1 };
+    const booking = (startIn: number, extra: any = {}) => ({
+      organizationId: 1,
+      bootcampId: 5,
+      status: 'confirmed',
+      lifecycleState: 'IN_PROGRESS',
+      meetingLink: 'https://zoom.example/j/123',
+      zoomMeetingId: '123',
+      slotStart: new Date(Date.now() + startIn),
+      slotEnd: new Date(Date.now() + startIn + 30 * MIN),
+      ...extra,
+    });
+    // booking, course-in-org, mentorship-enabled, admin user
+    const queue = (b: any) => {
+      selectResults.length = 0;
+      selectResults.push(
+        [b],
+        [{ id: 5 }],
+        [{ id: 1 }],
+        [{ name: 'Asha Ops', email: 'asha@zuvy.org' }],
+      );
+    };
+    let addMeetingRegistrant: jest.Mock;
+    let isLicensedUser: jest.Mock;
+    let addAlternativeHost: jest.Mock;
+    let getUserZak: jest.Mock;
+    let reaffirmMentorMeetingAccessSettings: jest.Mock;
+    let svc: AdminMentorSessionService;
+    beforeEach(() => {
+      reaffirmMentorMeetingAccessSettings = jest.fn().mockResolvedValue({
+        success: true,
+        data: { joinUrl: 'https://zoom.example/j/123?pwd=open' },
+      });
+      addMeetingRegistrant = jest.fn().mockResolvedValue({
+        success: true,
+        data: { joinUrl: 'https://zoom.example/w/123?tk=asha' },
+      });
+      // Default: no licensed Zoom seat (most admins)
+      isLicensedUser = jest.fn().mockResolvedValue(false);
+      addAlternativeHost = jest.fn().mockResolvedValue({
+        success: true,
+        data: { joinUrl: 'https://zoom.example/j/123?pwd=x' },
+      });
+      getUserZak = jest
+        .fn()
+        .mockResolvedValue({ success: false, error: 'no scope' });
+      svc = new AdminMentorSessionService(
+        {} as any,
+        {} as any,
+        {
+          addMeetingRegistrant,
+          reaffirmMentorMeetingAccessSettings,
+          isLicensedUser,
+          addAlternativeHost,
+          getUserZak,
+        } as any,
+      );
+    });
+
+    describe('admin with a licensed Zoom seat: co-host', () => {
+      beforeEach(() => isLicensedUser.mockResolvedValue(true));
+
+      it('is made an alternative host and gets the join link (sign in to Zoom)', async () => {
+        queue(booking(-5 * MIN));
+        const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+        expect(addAlternativeHost).toHaveBeenCalledWith('123', 'asha@zuvy.org');
+        expect(out).toMatchObject({
+          joinAs: 'cohost',
+          url: 'https://zoom.example/j/123?pwd=x',
+          registered: true,
+          signInRequired: true,
+        });
+        expect(out.message).toMatch(/Sign in to Zoom as asha@zuvy.org/);
+        expect(addMeetingRegistrant).not.toHaveBeenCalled();
+      });
+
+      it('with a ZAK: a start link in their own name, no sign-in needed', async () => {
+        getUserZak.mockResolvedValue({ success: true, token: 'zak-asha' });
+        queue(booking(-5 * MIN));
+        const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+        expect(out).toMatchObject({
+          joinAs: 'cohost',
+          url: 'https://zoom.us/s/123?zak=zak-asha',
+          signInRequired: false,
+        });
+      });
+
+      it('can join before the mentor has started (10 min before start)', async () => {
+        queue(booking(9 * MIN));
+        await expect(svc.getAdminJoinLink(orgAdmin, 1)).resolves.toMatchObject({
+          joinAs: 'cohost',
+        });
+      });
+
+      it("falls back to the admin's registered link when Zoom refuses the co-host", async () => {
+        addAlternativeHost.mockResolvedValue({ success: false, error: 'x' });
+        queue(booking(-5 * MIN));
+        const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+        expect(out.joinAs).toBe('registrant');
+        expect(out.url).toBe('https://zoom.example/w/123?tk=asha');
+      });
+    });
+
+    it('no licensed seat (any admin, any email): opens the meeting, registers them, returns their own link', async () => {
+      queue(booking(-5 * MIN));
+      const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+      expect(addAlternativeHost).not.toHaveBeenCalled();
+      expect(reaffirmMentorMeetingAccessSettings).toHaveBeenCalledWith('123');
+      expect(addMeetingRegistrant).toHaveBeenCalledWith('123', {
+        email: 'asha@zuvy.org',
+        firstName: 'Asha Ops',
+        lastName: '(Zuvy admin)',
+      });
+      expect(out).toMatchObject({
+        joinAs: 'registrant',
+        url: 'https://zoom.example/w/123?tk=asha',
+        registered: true,
+        signInRequired: false,
+      });
+      expect(out.message).toMatch(/Asha Ops \(Zuvy admin\)/);
+      expect(out.message).toMatch(/even if the mentor hasn't started/);
+      expect(out.url).not.toMatch(/zak=|zoom[.]us[/]s[/]/);
+      expect(JSON.stringify(out)).not.toMatch(/zak/i);
+    });
+
+    it("Zoom won't register the admin: the open meeting link (asks for name)", async () => {
+      addMeetingRegistrant.mockResolvedValue({ success: false, error: 'x' });
+      queue(booking(-5 * MIN));
+      const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+      expect(out).toMatchObject({
+        joinAs: 'participant',
+        url: 'https://zoom.example/j/123?pwd=open',
+        registered: false,
+      });
+      expect(out.message).toMatch(/ask for your name and email/);
+    });
+
+    it("Zoom won't open the meeting but registers the admin: their own link, may wait", async () => {
+      reaffirmMentorMeetingAccessSettings.mockResolvedValue({
+        success: false,
+        error: 'x',
+      });
+      queue(booking(-5 * MIN));
+      const out: any = await svc.getAdminJoinLink(orgAdmin, 1);
+      expect(out.joinAs).toBe('registrant');
+      expect(out.message).toMatch(/may have to wait/);
+    });
+
+    it('opens 10 min before start', async () => {
+      queue(booking(9 * MIN));
+      await expect(svc.getAdminJoinLink(orgAdmin, 1)).resolves.toMatchObject({
+        registered: true,
+      });
+      queue(booking(11 * MIN));
+      await expect(svc.getAdminJoinLink(orgAdmin, 1)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('closes 15 min after the end', async () => {
+      queue(booking(-44 * MIN)); // ended 14 min ago
+      await expect(svc.getAdminJoinLink(orgAdmin, 1)).resolves.toBeTruthy();
+      queue(booking(-46 * MIN)); // ended 16 min ago
+      await expect(svc.getAdminJoinLink(orgAdmin, 1)).rejects.toThrow(
+        'This session has ended.',
+      );
+    });
+
+    it('refuses a cancelled session', async () => {
+      queue(booking(-5 * MIN, { status: 'cancelled' }));
+      await expect(svc.getAdminJoinLink(orgAdmin, 1)).rejects.toThrow(
+        'This session was cancelled.',
+      );
+    });
+
+    it('falls back to the plain saved link when Zoom can neither open nor register', async () => {
+      reaffirmMentorMeetingAccessSettings.mockResolvedValue({
+        success: false,
+        error: 'x',
+      });
+      addMeetingRegistrant.mockResolvedValue({ success: false, error: 'x' });
+      queue(booking(-5 * MIN));
+      const out = await svc.getAdminJoinLink(orgAdmin, 1);
+      expect(out.url).toBe('https://zoom.example/j/123');
+      expect(out.registered).toBe(false);
+      expect((out as any).joinAs).toBe('participant');
+    });
+
+    it('403s for another org and for non-admins', async () => {
+      queue(booking(-5 * MIN, { organizationId: 2 }));
+      await expect(svc.getAdminJoinLink(orgAdmin, 1)).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(
+        svc.getAdminJoinLink({ id: 3, roles: ['instructor'], orgId: 1 }, 1),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
   describe('assertCanViewOrg', () => {
     it('lets an org admin view their own org', () => {
       expect(() =>
@@ -212,6 +568,7 @@ describe('AdminMentorSessionService', () => {
       svc = new AdminMentorSessionService(
         { applyCancellation } as any,
         { sendEmail } as any,
+        {} as any,
       );
     });
 

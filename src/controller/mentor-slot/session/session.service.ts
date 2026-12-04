@@ -20,7 +20,11 @@ import {
 
 import { and, eq, desc, inArray, ne, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { withoutHostZoomFields } from '../booking-response.util';
+import {
+  studentMeetingLink,
+  withoutHostZoomFields,
+  withoutStudentJoinUrl,
+} from '../booking-response.util';
 import {
   MentorshipConfig,
   MentorshipConfigService,
@@ -60,7 +64,7 @@ export class SessionService {
     if (booking.mentorUserId === userId) {
       return booking.zoomStartUrl; // mentor
     }
-    return booking.meetingLink; // student
+    return studentMeetingLink(booking); // student: their own registered link
   }
 
   /* ==========================================================================
@@ -231,7 +235,7 @@ export class SessionService {
               lifecycleState: b.sessionLifecycleState,
               start: new Date(row.slotStart),
               end: new Date(row.slotEnd),
-              meetingLink: b.meetingLink,
+              meetingLink: studentMeetingLink(b),
               mentorName: row.mentorName,
               reschedule: {
                 status: b.rescheduleStatus,
@@ -268,7 +272,7 @@ export class SessionService {
       return {
         booking: {
           ...withoutHostZoomFields(b),
-          meetingLink: b.meetingLink,
+          meetingLink: studentMeetingLink(b),
         },
         mentorName: row.mentorName,
         mentorTitle: row.mentorTitle,
@@ -552,7 +556,7 @@ export class SessionService {
       const course = courses.get(String(b.studentUserId)) ?? null;
       return {
         booking: {
-          ...b,
+          ...withoutStudentJoinUrl(b),
           meetingLink: b.zoomStartUrl,
         },
         studentName: row.studentName,
@@ -760,7 +764,9 @@ export class SessionService {
     const isMentor = session.mentorUserId === userId;
 
     const detail = {
-      ...(isMentor ? session : withoutHostZoomFields(session)),
+      ...(isMentor
+        ? withoutStudentJoinUrl(session)
+        : withoutHostZoomFields(session)),
       meetingLink: this.mapMeetingLink(session, userId),
     };
     if (isMentor) {

@@ -19,19 +19,19 @@ function makeChain(result: any[]) {
   return chain;
 }
 
-describe('ScheduleService.reaffirmMentorSessionWaitingRoomPolicy — fallback drift guard for mentor bookings', () => {
+describe('ScheduleService.reaffirmMentorSessionWaitingRoomPolicy — fallback drift guard for mentor bookings (open access)', () => {
   function buildService(
     bookingsResult: any[],
-    overrides?: Partial<{ reaffirmMeetingWaitingRoomSettings: any }>,
+    overrides?: Partial<{ reaffirmMentorMeetingAccessSettings: any }>,
   ) {
     (db.select as jest.Mock).mockImplementation(() =>
       makeChain(bookingsResult),
     );
 
     const zoomServiceMock = {
-      reaffirmMeetingWaitingRoomSettings:
-        overrides?.reaffirmMeetingWaitingRoomSettings ??
-        jest.fn().mockResolvedValue(undefined),
+      reaffirmMentorMeetingAccessSettings:
+        overrides?.reaffirmMentorMeetingAccessSettings ??
+        jest.fn().mockResolvedValue({ success: true }),
     };
 
     const service = new (ScheduleService as any)(
@@ -43,7 +43,7 @@ describe('ScheduleService.reaffirmMentorSessionWaitingRoomPolicy — fallback dr
     return { service, zoomServiceMock };
   }
 
-  it('re-affirms the meeting-level waiting room policy for a due mentor booking', async () => {
+  it('re-affirms open access (no registration or waiting room, join before host) for a due mentor booking', async () => {
     const { service, zoomServiceMock } = buildService([
       { id: 1, zoomMeetingId: '888888' },
     ]);
@@ -51,7 +51,7 @@ describe('ScheduleService.reaffirmMentorSessionWaitingRoomPolicy — fallback dr
     await (service as any).reaffirmMentorSessionWaitingRoomPolicy();
 
     expect(
-      zoomServiceMock.reaffirmMeetingWaitingRoomSettings,
+      zoomServiceMock.reaffirmMentorMeetingAccessSettings,
     ).toHaveBeenCalledWith('888888');
   });
 
@@ -63,7 +63,7 @@ describe('ScheduleService.reaffirmMentorSessionWaitingRoomPolicy — fallback dr
     await (service as any).reaffirmMentorSessionWaitingRoomPolicy();
 
     expect(
-      zoomServiceMock.reaffirmMeetingWaitingRoomSettings,
+      zoomServiceMock.reaffirmMentorMeetingAccessSettings,
     ).not.toHaveBeenCalled();
   });
 
@@ -74,10 +74,10 @@ describe('ScheduleService.reaffirmMentorSessionWaitingRoomPolicy — fallback dr
         { id: 4, zoomMeetingId: '444444' },
       ],
       {
-        reaffirmMeetingWaitingRoomSettings: jest
+        reaffirmMentorMeetingAccessSettings: jest
           .fn()
           .mockRejectedValueOnce(new Error('Zoom rate limited'))
-          .mockResolvedValueOnce(undefined),
+          .mockResolvedValueOnce({ success: true }),
       },
     );
 
@@ -86,7 +86,7 @@ describe('ScheduleService.reaffirmMentorSessionWaitingRoomPolicy — fallback dr
     ).resolves.not.toThrow();
 
     expect(
-      zoomServiceMock.reaffirmMeetingWaitingRoomSettings,
+      zoomServiceMock.reaffirmMentorMeetingAccessSettings,
     ).toHaveBeenCalledTimes(2);
   });
 });

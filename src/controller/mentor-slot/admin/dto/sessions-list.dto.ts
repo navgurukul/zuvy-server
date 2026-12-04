@@ -1,4 +1,4 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
@@ -11,7 +11,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { OverviewQueryDto } from './overview.dto';
+import { MENTOR_DASHBOARD_RANGES, OverviewQueryDto } from './overview.dto';
 
 /**
  * Status tabs: All / Upcoming / Action needed / Completed / No-shows /
@@ -29,7 +29,26 @@ export type SessionListTab = (typeof SESSION_LIST_TABS)[number];
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
-export class SessionsListQueryDto extends OverviewQueryDto {
+/** The dashboard presets plus 'all': every session, no date bound. */
+export const SESSIONS_LIST_RANGES = [
+  ...MENTOR_DASHBOARD_RANGES,
+  'all',
+] as const;
+export type SessionsListRange = (typeof SESSIONS_LIST_RANGES)[number];
+
+export class SessionsListQueryDto extends OmitType(OverviewQueryDto, [
+  'range',
+] as const) {
+  @ApiPropertyOptional({
+    enum: SESSIONS_LIST_RANGES,
+    description:
+      "Date preset in IST. 'all': no date bound. Explicit date/from/to values take precedence.",
+    default: 'today',
+  })
+  @IsOptional()
+  @IsIn(SESSIONS_LIST_RANGES)
+  range?: SessionsListRange;
+
   @ApiPropertyOptional({
     description:
       'First session day, YYYY-MM-DD in IST. With `to`, replaces `date` (e.g. last 30 days).',

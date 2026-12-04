@@ -439,11 +439,21 @@ export class ZoomWebhookController {
 
           if (session || mentorBooking) {
             try {
-              await this.zoomService.reaffirmMeetingWaitingRoomSettings(
-                meetingId,
-              );
+              // Classes: waiting room for anyone not invited. Mentorship:
+              // open (join any time, no registration or waiting room).
+              if (session) {
+                await this.zoomService.reaffirmMeetingWaitingRoomSettings(
+                  meetingId,
+                );
+              } else {
+                const reaffirmed =
+                  await this.zoomService.reaffirmMentorMeetingAccessSettings(
+                    String(meetingId),
+                  );
+                if (!reaffirmed.success) throw new Error(reaffirmed.error);
+              }
               this.logger.log(
-                `Reaffirmed waiting room settings for updated meeting ${meetingId}`,
+                `Reaffirmed access settings for updated meeting ${meetingId}`,
               );
             } catch (correctionErr: any) {
               this.logger.warn(
