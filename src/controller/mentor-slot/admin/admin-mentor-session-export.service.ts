@@ -449,17 +449,26 @@ export class AdminMentorSessionExportService {
    * filters, and pagination.
    */
   async getDaySessions(user: RequestUser, query: SessionsListQueryDto) {
-    const preset = getMentorDashboardRangeDates(query.range);
-    const from = query.from ?? query.to ?? query.date ?? preset.from;
-    const to = query.to ?? query.from ?? query.date ?? preset.to;
-    const ctx = await this.prepare(user, {
-      orgId: query.orgId,
-      bootcampId: query.bootcampId,
-      mentorId: query.mentorId,
-      batchId: query.batchId,
-      from,
-      to,
-    });
+    // range=all with no explicit dates: every session, no date bound.
+    const allTime =
+      query.range === 'all' && !query.from && !query.to && !query.date;
+    const preset = getMentorDashboardRangeDates(
+      query.range === 'all' ? undefined : query.range,
+    );
+    const ctx = await this.prepare(
+      user,
+      {
+        orgId: query.orgId,
+        bootcampId: query.bootcampId,
+        mentorId: query.mentorId,
+        batchId: query.batchId,
+        from: query.from ?? query.to ?? query.date ?? preset.from,
+        to: query.to ?? query.from ?? query.date ?? preset.to,
+      },
+      // Paged, so no range cap (that is for the all-rows export).
+      { allTime, maxRangeDays: null },
+    );
+    const { from, to } = ctx;
     const now = new Date();
     const limit = query.limit ?? 50;
     const offset = query.offset ?? 0;
@@ -651,7 +660,7 @@ export class AdminMentorSessionExportService {
 
     return {
       serverTime: now.toISOString(),
-      date: from === to ? from : undefined,
+      date: from && from === to ? from : undefined,
       from,
       to,
       counts: counts ?? {
@@ -671,7 +680,14 @@ export class AdminMentorSessionExportService {
 
   /* ---------------------------------------------------------------------- */
 
-  private async prepare(user: RequestUser, query: ExportSessionsQueryDto) {
+  private async prepare(
+    user: RequestUser,
+    query: ExportSessionsQueryDto,
+    {
+      allTime = false,
+      maxRangeDays = EXPORT_MAX_RANGE_DAYS as number | null,
+    } = {},
+  ) {
     this.adminService.assertCanViewOrg(user, query.orgId);
 
     let courseName: string | null = null;
@@ -688,24 +704,33 @@ export class AdminMentorSessionExportService {
       courseName = course?.name ?? null;
     }
 
-    const preset = getMentorDashboardRangeDates(query.range);
-    const to = query.to ?? query.from ?? preset.to;
-    const from = query.from ?? preset.from;
-    const rangeStart = new Date(`${from}T00:00:00.000${IST_OFFSET}`);
-    const rangeEnd = new Date(`${to}T23:59:59.999${IST_OFFSET}`);
-    if (isNaN(rangeStart.getTime()) || isNaN(rangeEnd.getTime())) {
-      throw new BadRequestException('from and to must be valid dates.');
-    }
-    if (rangeStart > rangeEnd) {
-      throw new BadRequestException('from must be on or before to.');
-    }
-    if (
-      rangeEnd.getTime() - rangeStart.getTime() >
-      EXPORT_MAX_RANGE_DAYS * DAY
-    ) {
-      throw new BadRequestException(
-        `The date range can be at most ${EXPORT_MAX_RANGE_DAYS} days.`,
-      );
+    // allTime: no date bound (from/to come back null). Otherwise a day range
+    // in IST, capped at maxRangeDays when set (the all-rows export keeps
+    // EXPORT_MAX_RANGE_DAYS; the paged list passes null).
+    let from: string | null = null;
+    let to: string | null = null;
+    let rangeStart: Date | null = null;
+    let rangeEnd: Date | null = null;
+    if (!allTime) {
+      const preset = getMentorDashboardRangeDates(query.range);
+      to = query.to ?? query.from ?? preset.to;
+      from = query.from ?? preset.from;
+      rangeStart = new Date(`${from}T00:00:00.000${IST_OFFSET}`);
+      rangeEnd = new Date(`${to}T23:59:59.999${IST_OFFSET}`);
+      if (isNaN(rangeStart.getTime()) || isNaN(rangeEnd.getTime())) {
+        throw new BadRequestException('from and to must be valid dates.');
+      }
+      if (rangeStart > rangeEnd) {
+        throw new BadRequestException('from must be on or before to.');
+      }
+      if (
+        maxRangeDays !== null &&
+        rangeEnd.getTime() - rangeStart.getTime() > maxRangeDays * DAY
+      ) {
+        throw new BadRequestException(
+          `The date range can be at most ${maxRangeDays} days.`,
+        );
+      }
     }
 
     const mentorUser = alias(users, 'mentor_user');
@@ -739,9 +764,13 @@ export class AdminMentorSessionExportService {
 
     const conditions: SQL[] = [
       eq(zuvyMentorSlotBooking.organizationId, query.orgId),
-      gte(zuvyMentorSlotAvailability.slotStartDateTime, rangeStart),
-      lte(zuvyMentorSlotAvailability.slotStartDateTime, rangeEnd),
     ];
+    if (rangeStart && rangeEnd) {
+      conditions.push(
+        gte(zuvyMentorSlotAvailability.slotStartDateTime, rangeStart),
+        lte(zuvyMentorSlotAvailability.slotStartDateTime, rangeEnd),
+      );
+    }
     if (query.bootcampId) {
       conditions.push(sql`${courseId} = ${query.bootcampId}`);
     }
