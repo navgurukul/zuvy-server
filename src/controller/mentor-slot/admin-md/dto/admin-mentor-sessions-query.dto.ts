@@ -182,4 +182,18 @@ export class AdminMentorsQueryDto {
   @IsInt()
   @Min(1)
   bootcampId?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'true = only mentors with at least one booked session (in the requested course, if bootcampId is given); false or omitted = all mentors',
+    type: Boolean,
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'true' || value === true) return true;
+    if (value === 'false' || value === false) return false;
+    return value;
+  })
+  @IsBoolean()
+  hasBookedSessions?: boolean;
 }

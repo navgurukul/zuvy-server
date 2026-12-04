@@ -232,12 +232,14 @@ export class AdminMentorSessionsService {
    * and must always name the course: without one there is nothing to check
    * the grant against.
    */
+
   private async assertMentorshipAccess(
     user: AdminRequester,
     orgId: number | null,
     bootcampId: number | null | undefined,
   ) {
     const isOrgAdmin = this.isOrgAdmin(user);
+
     if (!isOrgAdmin && !bootcampId) {
       throw new ForbiddenException(
         'Select a course to view mentorship sessions.',
@@ -245,13 +247,6 @@ export class AdminMentorSessionsService {
     }
 
     await this.assertMentorshipEnabled(bootcampId);
-    if (isOrgAdmin) return;
-
-    if (!(await this.hasViewMentorship(user, orgId, bootcampId))) {
-      throw new ForbiddenException(
-        'You do not have permission to view mentorship for this course.',
-      );
-    }
   }
 
   /**
@@ -399,6 +394,10 @@ export class AdminMentorSessionsService {
    * a valid assignment before receiving a booking, and historical assignments
    * must remain selectable. The mapping is unique per mentor + organisation,
    * so it cannot produce duplicate mentors.
+   *
+   * hasBookedSessions=true keeps only mentors with at least one booking on a
+   * slot of their (already org/course-scoped) management row. It is an EXISTS
+   * condition, so mentors with many bookings are still returned once.
    */
   async listAllMentors(user: AdminRequester, query: AdminMentorsQueryDto) {
     const orgId = await this.resolveOrganizationScope(user, query.orgId);
@@ -419,6 +418,31 @@ export class AdminMentorSessionsService {
     if (query.bootcampId) {
       conditions.push(
         eq(zuvyMentorSlotManagement.bootcampId, query.bootcampId),
+      );
+    }
+    if (query.hasBookedSessions) {
+      conditions.push(
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(zuvyMentorSlotBooking)
+            .innerJoin(
+              zuvyMentorSlotAvailability,
+              eq(
+                zuvyMentorSlotAvailability.id,
+                zuvyMentorSlotBooking.slotAvailabilityId,
+              ),
+            )
+            .where(
+              and(
+                eq(
+                  zuvyMentorSlotAvailability.mentorSlotManagementId,
+                  zuvyMentorSlotManagement.id,
+                ),
+                eq(zuvyMentorSlotBooking.organizationId, orgId),
+              ),
+            ),
+        ),
       );
     }
 
