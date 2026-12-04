@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, Matches, Min } from 'class-validator';
-import { MENTOR_DASHBOARD_RANGES, MentorDashboardRange } from './overview.dto';
+import { SESSIONS_LIST_RANGES, SessionsListRange } from './sessions-list.dto';
 
 /**
  * Status filter values. upcoming, action_needed, completed, no_show (Missed)
@@ -40,10 +40,15 @@ export class ExportSessionsQueryDto {
   @Min(1)
   bootcampId?: number;
 
-  @ApiPropertyOptional({ enum: MENTOR_DASHBOARD_RANGES, default: 'today' })
+  @ApiPropertyOptional({
+    enum: SESSIONS_LIST_RANGES,
+    default: 'today',
+    description:
+      "Date preset in IST. 'all' with no from/to: every session, no date bound (file name ends in _all-time.csv). Explicit from/to win and stay capped at 366 days.",
+  })
   @IsOptional()
-  @IsIn(MENTOR_DASHBOARD_RANGES)
-  range?: MentorDashboardRange;
+  @IsIn(SESSIONS_LIST_RANGES)
+  range?: SessionsListRange;
 
   @ApiPropertyOptional({
     description: 'Only sessions of this mentor (user id)',

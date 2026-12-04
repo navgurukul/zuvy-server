@@ -305,7 +305,14 @@ export class AdminMentorSessionExportService {
    * "Download session data" file. Times are IST strings, ready to write out.
    */
   async exportSessions(user: RequestUser, query: ExportSessionsQueryDto) {
-    const ctx = await this.prepare(user, query);
+    // range=all with no from/to: every session, no date bound and no cap.
+    // Explicit from/to keep the 366-day cap.
+    const allTime = query.range === 'all' && !query.from && !query.to;
+    const ctx = await this.prepare(
+      user,
+      { ...query, range: query.range === 'all' ? undefined : query.range },
+      { allTime },
+    );
     const now = new Date();
 
     const rows = await this.withJoins(
@@ -712,7 +719,9 @@ export class AdminMentorSessionExportService {
     let rangeStart: Date | null = null;
     let rangeEnd: Date | null = null;
     if (!allTime) {
-      const preset = getMentorDashboardRangeDates(query.range);
+      const preset = getMentorDashboardRangeDates(
+        query.range === 'all' ? undefined : query.range,
+      );
       to = query.to ?? query.from ?? preset.to;
       from = query.from ?? preset.from;
       rangeStart = new Date(`${from}T00:00:00.000${IST_OFFSET}`);
@@ -790,7 +799,7 @@ export class AdminMentorSessionExportService {
     const statusCondition = this.statusCondition(query.status);
     if (statusCondition) conditions.push(statusCondition);
 
-    const fileName = `mentorship-sessions_${slug(courseName ?? 'all-courses')}_${from}_${to}.csv`;
+    const fileName = `mentorship-sessions_${slug(courseName ?? 'all-courses')}_${allTime ? 'all-time' : `${from}_${to}`}.csv`;
 
     return {
       from,
