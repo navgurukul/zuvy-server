@@ -52,8 +52,6 @@ import {
 import { CreditService } from '../mentorship-rules/credit.service';
 import { MentorshipConfigService } from '../mentorship-rules/mentorship-config.service';
 import { CreditState } from '../mentorship-rules/mentorship-rules';
-import { RbacService } from '../../../rbac/rbac.service';
-import { VIEW_MENTORSHIP_PERMISSION } from '../../../rbac/utility';
 import {
   AdminSessionStatus,
   adminRecordingStatus,
@@ -149,7 +147,6 @@ export class AdminMentorSessionsService {
   private readonly logger = new Logger(AdminMentorSessionsService.name);
 
   constructor(
-    private readonly rbacService: RbacService,
     private readonly creditService: CreditService,
     private readonly mentorshipConfig: MentorshipConfigService,
   ) {}
@@ -225,12 +222,19 @@ export class AdminMentorSessionsService {
     return roles.has('super_admin') || roles.has('admin');
   }
 
+  private isOps(user: AdminRequester): boolean {
+    const roles = new Set(Array.isArray(user?.roles) ? user.roles : []);
+    return roles.has('ops');
+  }
+
   /**
-   * Every role: mentorship must be enabled for the course.
-   * Admin / Super Admin have viewMentorship by default. Any other role needs
-   * viewMentorship granted for this course (or for the whole organisation),
-   * and must always name the course: without one there is nothing to check
-   * the grant against.
+   * Who may see a course's mentorship (product rule, 4 Dec 2026):
+   *  - Admin / Super Admin: always, once mentorship is on for the course.
+   *  - Ops: only for a course of their own organisation whose "View
+   *    Mentorship" setting (zuvy_bootcamp_type.view_mentorship) is on, and
+   *    must always name the course.
+   *  - Any other role: never (a per-course permission grant doesn't count).
+   * Mentorship must be enabled for the course in every case.
    */
   private async assertMentorshipAccess(
     user: AdminRequester,
@@ -247,7 +251,10 @@ export class AdminMentorSessionsService {
     await this.assertMentorshipEnabled(bootcampId);
     if (isOrgAdmin) return;
 
-    if (!(await this.hasViewMentorship(user, orgId, bootcampId))) {
+    if (
+      !this.isOps(user) ||
+      !(await this.courseViewMentorshipOn(orgId, bootcampId as number))
+    ) {
       throw new ForbiddenException(
         'You do not have permission to view mentorship for this course.',
       );
@@ -255,32 +262,30 @@ export class AdminMentorSessionsService {
   }
 
   /**
-   * Whether the requester's roles in this org grant viewMentorship for the
-   * course. Permission names are "<action><resource key>", so the grant is
-   * the 'view' permission of the Mentorship resource; org-level grants and
-   * grants for this course both count. Any lookup failure denies.
+   * Whether the course belongs to the organisation and its "View Mentorship"
+   * setting is on.
    */
-  private async hasViewMentorship(
-    user: AdminRequester,
+  private async courseViewMentorshipOn(
     orgId: number | null,
     bootcampId: number,
   ): Promise<boolean> {
-    const roles = Array.isArray(user?.roles) ? user.roles : [];
-    if (!roles.length || orgId === null) return false;
-    try {
-      const result = await this.rbacService.getAllPermissions(
-        roles,
-        [VIEW_MENTORSHIP_PERMISSION],
-        orgId,
-        bootcampId,
-      );
-      return result?.permissions?.[VIEW_MENTORSHIP_PERMISSION] === true;
-    } catch (error) {
-      this.logger.warn(
-        `viewMentorship check failed for user ${user.id} (org ${orgId}, course ${bootcampId}): ${(error as Error)?.message}`,
-      );
-      return false;
-    }
+    if (orgId === null) return false;
+    const [row] = await db
+      .select({ one: sql<number>`1` })
+      .from(zuvyBootcamps)
+      .innerJoin(
+        zuvyBootcampType,
+        eq(zuvyBootcampType.bootcampId, zuvyBootcamps.id),
+      )
+      .where(
+        and(
+          eq(zuvyBootcamps.id, bootcampId),
+          eq(zuvyBootcamps.organizationId, orgId),
+          eq(zuvyBootcampType.viewMentorship, true),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
   }
 
   /* ==========================================================================
@@ -737,6 +742,19 @@ export class AdminMentorSessionsService {
 
     const toAvg = (v: string | null) => (v === null ? null : Number(v));
 
+    // For one course, its own "View Mentorship" setting, so a course with no
+    // bookings (yet, or in the chosen dates) still reports it; the client
+    // shows the tab to Ops only when this is true.
+    let viewMentorship = Boolean(row.viewMentorship);
+    if (query.bootcampId) {
+      const [setting] = await db
+        .select({ viewMentorship: zuvyBootcampType.viewMentorship })
+        .from(zuvyBootcampType)
+        .where(eq(zuvyBootcampType.bootcampId, query.bootcampId))
+        .limit(1);
+      viewMentorship = setting?.viewMentorship === true;
+    }
+
     return {
       status: 'success',
       data: {
@@ -752,7 +770,7 @@ export class AdminMentorSessionsService {
         mentorNoShows: Number(row.mentorNoShows),
         averageMentorRating: toAvg(row.averageMentorRating),
         averageStudentRating: toAvg(row.averageStudentRating),
-        viewMentorship: row.viewMentorship,
+        viewMentorship,
       },
     };
   }
