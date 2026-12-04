@@ -33,6 +33,9 @@ import {
   UpdateUserDto,
   UserRoleResponseDto,
 } from './dto/user-role.dto';
+import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
+import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
+import { Public } from 'src/auth/decorators/public.decorator';
 
 @ApiTags('Users')
 @Controller('users')
@@ -109,7 +112,6 @@ export class UsersController {
   }
 
   @Post('create/user/role')
-  //   @RequirePermissions('create_user_role')
   @ApiOperation({
     summary: 'Create a new user role',
     description:
@@ -163,8 +165,8 @@ export class UsersController {
     }
   }
 
+  // Note: Omit @RequirePermissions('read_user_roles')
   @Get('get/all/roles/:orgId')
-  //   @RequirePermissions('read_user_roles')
   @ApiOperation({
     summary: 'Get all user roles',
     description: 'Retrieves all user roles from the system',
