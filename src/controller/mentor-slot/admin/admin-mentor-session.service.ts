@@ -219,9 +219,12 @@ export class AdminMentorSessionService {
     bootcampId?: number,
     summaryOnly = false,
   ) {
-    this.assertCanViewOrg(user, orgId);
     if (bootcampId) {
-      await this.assertCourseHasMentorship(orgId, bootcampId);
+      // One course (the course Mentorship tab): admins, or Ops when the
+      // course's "View Mentorship" setting is on.
+      await this.assertCanViewCourse(user, orgId, bootcampId);
+    } else {
+      this.assertCanViewOrg(user, orgId);
     }
 
     const now = new Date();
@@ -1054,6 +1057,43 @@ export class AdminMentorSessionService {
       orgId,
       'You can only view live mentor sessions of your own organisation.',
     );
+  }
+
+  /**
+   * One course's live sessions: admins and super admins (as assertCanViewOrg),
+   * or Ops of the same organisation when that course's "View Mentorship"
+   * setting is on. Mentorship must be on for the course. No other role.
+   */
+  async assertCanViewCourse(
+    user: RequestUser,
+    orgId: number,
+    bootcampId: number,
+  ) {
+    const roles = Array.isArray(user?.roles) ? user.roles : [];
+    const isAdmin = roles.includes('super_admin') || roles.includes('admin');
+    if (!isAdmin && !roles.includes('ops')) {
+      throw new ForbiddenException(
+        'You do not have permission to view mentorship for this course.',
+      );
+    }
+    this.assertCanActOnOrg(
+      user,
+      orgId,
+      'You can only view live mentor sessions of your own organisation.',
+    );
+    await this.assertCourseHasMentorship(orgId, bootcampId);
+    if (isAdmin) return;
+
+    const [setting] = await db
+      .select({ viewMentorship: zuvyBootcampType.viewMentorship })
+      .from(zuvyBootcampType)
+      .where(eq(zuvyBootcampType.bootcampId, bootcampId))
+      .limit(1);
+    if (setting?.viewMentorship !== true) {
+      throw new ForbiddenException(
+        'You do not have permission to view mentorship for this course.',
+      );
+    }
   }
 
   private assertIsAdmin(user: RequestUser, action: string) {

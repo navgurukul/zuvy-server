@@ -499,6 +499,57 @@ describe('AdminMentorSessionService', () => {
     });
   });
 
+  describe('assertCanViewCourse (course Live now)', () => {
+    // course-in-org lookup, mentorship-enabled lookup, then (Ops only) the
+    // course's View Mentorship setting
+    const queue = (viewMentorship: boolean | null) => {
+      selectResults.length = 0;
+      selectResults.push([{ id: 5 }], [{ id: 1 }]);
+      if (viewMentorship !== null) selectResults.push([{ viewMentorship }]);
+    };
+
+    it('lets an org admin in without checking the setting', async () => {
+      queue(null);
+      await expect(
+        service.assertCanViewCourse(
+          { id: 1, roles: ['admin'], orgId: 1 },
+          1,
+          5,
+        ),
+      ).resolves.toBeUndefined();
+    });
+
+    it("lets Ops in when the course's View Mentorship setting is on", async () => {
+      queue(true);
+      await expect(
+        service.assertCanViewCourse({ id: 2, roles: ['ops'], orgId: 1 }, 1, 5),
+      ).resolves.toBeUndefined();
+    });
+
+    it('gives Ops 403 when the setting is off', async () => {
+      queue(false);
+      await expect(
+        service.assertCanViewCourse({ id: 2, roles: ['ops'], orgId: 1 }, 1, 5),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it("gives Ops 403 for another organisation's course", async () => {
+      queue(true);
+      await expect(
+        service.assertCanViewCourse({ id: 2, roles: ['ops'], orgId: 1 }, 2, 5),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('gives every other role 403, even with the setting on', async () => {
+      for (const role of ['instructor', 'student', 'volunteer']) {
+        queue(true);
+        await expect(
+          service.assertCanViewCourse({ id: 3, roles: [role], orgId: 1 }, 1, 5),
+        ).rejects.toThrow(ForbiddenException);
+      }
+    });
+  });
+
   describe('assertCanViewOrg', () => {
     it('lets an org admin view their own org', () => {
       expect(() =>
