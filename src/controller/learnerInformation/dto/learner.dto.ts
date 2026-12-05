@@ -22,6 +22,7 @@ import {
   ValidationArguments,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { validateGraduationDate } from '../graduation-date.helper';
 
 export class UpsertLearnerInformationDto {
   @ApiPropertyOptional({
@@ -407,31 +408,13 @@ class GraduationDateBasedOnYearOfStudy implements ValidatorConstraintInterface {
       return true;
     }
 
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1;
-
-    if (dto.yearOfStudy === 'passed_out') {
-      return (
-        dto.graduationYear < currentYear ||
-        (dto.graduationYear === currentYear &&
-          dto.graduationMonth <= currentMonth)
-      );
-    }
-
-    return (
-      dto.graduationYear === currentYear && dto.graduationMonth <= currentMonth
-    );
+    return !validateGraduationDate(dto);
   }
 
   defaultMessage(args: ValidationArguments) {
     const dto = args.object as SaveCompleteProfileDto;
 
-    if (dto.yearOfStudy === 'passed_out') {
-      return 'Pass out date cannot be in the future.';
-    }
-
-    return 'Please select a valid graduation date for the current year of study.';
+    return validateGraduationDate(dto);
   }
 }
 
@@ -717,8 +700,6 @@ export class SaveCompleteProfileDto {
   @ApiPropertyOptional({ example: 2026 })
   @IsOptional()
   @IsInt({ message: 'Please select graduation year' })
-  @Min(2000)
-  @Max(2050)
   @Validate(GraduationDateBasedOnYearOfStudy)
   graduationYear?: number;
 
