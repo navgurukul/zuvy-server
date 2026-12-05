@@ -60,27 +60,21 @@ export function validateGraduationDate(
     if (graduationYear < MINIMUM_PASSED_OUT_GRADUATION_YEAR) {
       return `Graduation year cannot be before ${MINIMUM_PASSED_OUT_GRADUATION_YEAR}`;
     }
-
     if (graduationYear > currentYear) {
       return 'Future graduation dates are not allowed';
     }
-
     const currentMonth = now.getMonth() + 1;
     if (graduationYear === currentYear && graduationMonth > currentMonth) {
       return `For ${currentYear}, only months up to ${getMonthName(currentMonth)} are allowed`;
     }
-
     return undefined;
   }
-
   const allowedYears = getAllowedYears(yearOfStudy as LearnerYearOfStudy, now);
   if (!allowedYears.includes(graduationYear)) {
     return `For ${yearOfStudy} year students, graduation year must be between ${allowedYears[0]} and ${allowedYears[allowedYears.length - 1]}`;
   }
-
   return undefined;
 }
-
 function getMonthName(month: number): string {
   return new Date(2000, month - 1, 1).toLocaleString('en-US', {
     month: 'long',
