@@ -119,10 +119,10 @@ describe('signature', () => {
       ],
       output: 'int',
     });
-    expect(validateSignature({ inputs: [], output: 'str' })).toEqual({
-      inputs: [],
-      output: 'str',
-    });
+    // 1 to 20 inputs: a question without inputs is not allowed.
+    expect(codeOf(() => validateSignature({ inputs: [], output: 'str' }))).toBe(
+      'INVALID_SIGNATURE',
+    );
     const err = errorOf(() =>
       validateSignature({
         inputs: [
@@ -357,7 +357,23 @@ describe('canonicalInput', () => {
       ],
       output: 'int',
     };
-    expect(canonicalInput('1\n\n', t).text).toBe('1\n');
+    // A blank line is never skipped for a text value, and every value is
+    // required, so an empty text value is refused.
+    const empty = errorOf(() => canonicalInput('1\n\n', t, '03.in'));
+    expect(empty.errorCode).toBe('BAD_VALUE');
+    expect(empty.message).toBe(
+      '03.in: line 2: s should be a line of text (it is empty)',
+    );
+    expect(canonicalInput('1\n \n', t).text).toBe('1\n ');
+  });
+
+  it('refuses an empty expected output of type str', () => {
+    const s: Signature = {
+      inputs: [{ name: 'a', type: 'int' }],
+      output: 'str',
+    };
+    expect(codeOf(() => canonicalOutput('', s, '03.out'))).toBe('BAD_VALUE');
+    expect(canonicalOutput('line 1\nline 2\n', s).text).toBe('line 1\nline 2');
   });
 
   it('points at the bad JSON with line and column', () => {

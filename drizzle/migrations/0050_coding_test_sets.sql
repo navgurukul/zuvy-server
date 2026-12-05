@@ -50,9 +50,32 @@ CREATE TABLE IF NOT EXISTS "zuvy_coding_test_uploads" (
   CONSTRAINT "zuvy_coding_test_uploads_count_check" CHECK ("test_count" > 0)
 );
 
+-- A database that ran an earlier draft of this migration has the uploads
+-- table without test_count (and its check): add them there. A table created
+-- by the statement above already has both, so these change nothing for it.
+ALTER TABLE "zuvy_coding_test_uploads"
+  ADD COLUMN IF NOT EXISTS "test_count" integer NOT NULL DEFAULT 1;
+ALTER TABLE "zuvy_coding_test_uploads" ALTER COLUMN "test_count" DROP DEFAULT;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'zuvy_coding_test_uploads_count_check'
+      AND conrelid = 'zuvy_coding_test_uploads'::regclass
+  ) THEN
+    ALTER TABLE "zuvy_coding_test_uploads"
+      ADD CONSTRAINT "zuvy_coding_test_uploads_count_check" CHECK ("test_count" > 0);
+  END IF;
+END $$;
+
 -- The daily cleanup deletes open sessions past their expiry.
 CREATE INDEX IF NOT EXISTS "zuvy_coding_test_uploads_expires_idx"
   ON "zuvy_coding_test_uploads" ("expires_at") WHERE "status" = 'open';
+
+-- One open session per question: adding, editing and changing the data types
+-- of a question's tests never run at the same time.
+CREATE UNIQUE INDEX IF NOT EXISTS "zuvy_coding_test_uploads_one_open_idx"
+  ON "zuvy_coding_test_uploads" ("question_id") WHERE "status" = 'open';
 
 ALTER TABLE "zuvy_coding_questions"
   ADD COLUMN IF NOT EXISTS "active_test_set_id" integer

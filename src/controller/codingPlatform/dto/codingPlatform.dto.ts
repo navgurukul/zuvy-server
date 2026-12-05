@@ -7,6 +7,7 @@ import {
   ValidateNested,
   IsObject,
   IsOptional,
+  IsBoolean,
   IsIn,
   IsInt,
   Min,
@@ -343,6 +344,65 @@ export class CreateTestUploadDto {
     example: 3,
     description:
       'The version the admin is looking at (null when there is none yet).',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  baseVersion?: number | null;
+
+  @ApiProperty({
+    type: Boolean,
+    required: false,
+    description:
+      'A question has one open upload at a time. true discards the open one and starts this one; otherwise the call fails with UPLOAD_IN_PROGRESS.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  replaceOpen?: boolean;
+}
+
+export class KeptInputDto {
+  @ApiProperty({
+    type: String,
+    required: false,
+    example: 'input1',
+    description: 'New name of the input; left out = keep its name.',
+  })
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiProperty({
+    type: Number,
+    example: 0,
+    description: 'The position this input has now (0 = first).',
+  })
+  @IsInt()
+  @Min(0)
+  from: number;
+}
+
+export class RemoveInputsDto {
+  @ApiProperty({
+    type: [KeptInputDto],
+    example: [
+      { name: 'input1', from: 0 },
+      { name: 'input2', from: 2 },
+    ],
+    description:
+      'The inputs to keep, in order. Inputs that are not listed are removed from every test case.',
+  })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => KeptInputDto)
+  inputs: KeptInputDto[];
+
+  @ApiProperty({
+    type: Number,
+    required: false,
+    nullable: true,
+    example: 3,
+    description: 'The version the admin is looking at.',
   })
   @IsOptional()
   @IsInt()

@@ -30,6 +30,12 @@ const testFiles = {
   getSession: jest.fn(),
   commit: jest.fn(),
   activeSet: jest.fn(),
+  openSession: jest.fn(),
+  abandonSession: jest.fn(),
+  sessionFile: jest.fn(),
+  activeFile: jest.fn(),
+  deleteTest: jest.fn(),
+  removeInputs: jest.fn(),
 };
 
 @Module({
@@ -223,6 +229,114 @@ describe('uploaded-test routes', () => {
     );
     expect(active.status).toBe(200);
     expect(active.body.data).toBeNull();
+  });
+
+  it('finds the open session, abandons it, and reads staged and published files in full', async () => {
+    testFiles.openSession.mockResolvedValue(null);
+    testFiles.abandonSession.mockResolvedValue({ abandoned: true });
+    testFiles.sessionFile.mockResolvedValue({ text: 'staged' });
+    testFiles.activeFile.mockResolvedValue({ text: 'live' });
+    const server = app.getHttpServer();
+
+    const open = await request(server).get(base);
+    expect(open.status).toBe(200);
+    expect(open.body.data).toBeNull(); // no session open
+    expect(testFiles.openSession).toHaveBeenCalledWith(7, 42);
+    expect(testFiles.getSession).not.toHaveBeenCalled();
+
+    const abandoned = await request(server).delete(`${base}/${UPLOAD}`);
+    expect(abandoned.body.data).toEqual({ abandoned: true });
+    expect(testFiles.abandonSession).toHaveBeenCalledWith(7, 42, UPLOAD);
+    expect(testFiles.deleteFile).not.toHaveBeenCalled();
+
+    const staged = await request(server).get(`${base}/${UPLOAD}/files/03.in`);
+    expect(staged.body.data).toEqual({ text: 'staged' });
+    expect(testFiles.sessionFile).toHaveBeenCalledWith(7, 42, UPLOAD, '03.in');
+
+    const live = await request(server).get(
+      '/codingPlatform/7/questions/42/test-sets/active/files/03.out',
+    );
+    expect(live.body.data).toEqual({ text: 'live' });
+    expect(testFiles.activeFile).toHaveBeenCalledWith(7, 42, '03.out');
+  });
+
+  it('deletes one published test with the version on screen', async () => {
+    testFiles.deleteTest.mockResolvedValue({ version: 5 });
+    const tests = '/codingPlatform/7/questions/42/test-sets/active/tests';
+    const res = await request(app.getHttpServer()).delete(
+      `${tests}/03?baseVersion=4`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ version: 5 });
+    expect(testFiles.deleteTest).toHaveBeenCalledWith(7, 42, 5, '03', 4);
+
+    await request(app.getHttpServer()).delete(`${tests}/03`);
+    expect(testFiles.deleteTest).toHaveBeenLastCalledWith(
+      7,
+      42,
+      5,
+      '03',
+      undefined,
+    );
+
+    testFiles.deleteTest.mockRejectedValue(
+      new TestFileError('TOO_FEW_TESTS', 'at least 2', { minimum: 2 }),
+    );
+    const refused = await request(app.getHttpServer()).delete(`${tests}/01`);
+    expect(refused.status).toBe(422);
+    expect(refused.body.errorCode).toBe('TOO_FEW_TESTS');
+  });
+
+  it('removes inputs, and validates the body', async () => {
+    testFiles.removeInputs.mockResolvedValue({ version: 5 });
+    const url = '/codingPlatform/7/questions/42/test-sets/active/remove-inputs';
+    const body = {
+      inputs: [
+        { name: 'input1', from: 0 },
+        { name: 'input2', from: 2 },
+      ],
+      baseVersion: 4,
+    };
+    const res = await request(app.getHttpServer()).post(url).send(body);
+    expect(res.status).toBe(200);
+    expect(testFiles.removeInputs).toHaveBeenCalledWith(
+      7,
+      42,
+      5,
+      expect.objectContaining(body),
+    );
+
+    const bad = await request(app.getHttpServer())
+      .post(url)
+      .send({ inputs: [{ from: 'first' }] });
+    expect(bad.status).toBe(400);
+    const extra = await request(app.getHttpServer())
+      .post(url)
+      .send({ inputs: [{ from: 0, type: 'int' }] });
+    expect(extra.status).toBe(400);
+    expect(testFiles.removeInputs).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts replaceOpen when starting a session', async () => {
+    testFiles.createSession.mockResolvedValue({ uploadId: UPLOAD });
+    const res = await request(app.getHttpServer())
+      .post(base)
+      .send({ ...declared, replaceOpen: true });
+    expect(res.status).toBe(201);
+    expect(testFiles.createSession).toHaveBeenCalledWith(
+      7,
+      42,
+      5,
+      expect.objectContaining({ replaceOpen: true }),
+    );
+    testFiles.createSession.mockRejectedValue(
+      new TestFileError('UPLOAD_IN_PROGRESS', 'one is open', {
+        upload: { uploadId: UPLOAD },
+      }),
+    );
+    const busy = await request(app.getHttpServer()).post(base).send(declared);
+    expect(busy.status).toBe(409);
+    expect(busy.body.details).toEqual({ upload: { uploadId: UPLOAD } });
   });
 
   it('hides unexpected errors behind a 500', async () => {

@@ -55,7 +55,13 @@ export interface SessionRequest {
   testCount: number;
   startFrom?: 'active' | 'empty';
   baseVersion?: number | null;
+  /** Discard the question's open session, if any, and start this one. */
+  replaceOpen?: boolean;
 }
+
+/** "01", "02", ...: tests are numbered by position, with no gaps. */
+const sequentialName = (index: number, total: number) =>
+  String(index + 1).padStart(Math.max(2, String(total).length), '0');
 
 /** Runs `worker` over `items`, at most `limit` at a time, keeping order. */
 async function mapLimit<T, R>(
@@ -234,13 +240,13 @@ export class TestFilesService {
     const testCount = Number(body?.testCount);
     if (
       !Number.isInteger(testCount) ||
-      testCount < 1 ||
+      testCount < this.config.minTests ||
       testCount > this.config.maxTests
     ) {
       throw new TestFileError(
         'INVALID_TEST_COUNT',
-        `testCount must be a whole number from 1 to ${this.config.maxTests}`,
-        { limit: this.config.maxTests },
+        `testCount must be a whole number from ${this.config.minTests} to ${this.config.maxTests}`,
+        { minimum: this.config.minTests, limit: this.config.maxTests },
       );
     }
     await this.assertMatchesInline(
@@ -275,6 +281,7 @@ export class TestFilesService {
       }
       files = this.filesFromSet(active);
     }
+    await this.clearOpenSession(question.id, body?.replaceOpen === true);
     const uploadId = randomUUID();
     const expiresAt = new Date(
       Date.now() + this.config.sessionTtlMs,
@@ -298,6 +305,28 @@ export class TestFilesService {
       limits: publicLimits(this.config),
       files: publicFiles(files),
     };
+  }
+
+  /**
+   * One session per question at a time, so adding tests, editing one and
+   * changing the data types never overlap. An expired session is removed; a
+   * live one is removed only when the caller asks (`replace`), otherwise the
+   * caller gets it back to resume or abandon.
+   */
+  private async clearOpenSession(
+    questionId: number,
+    replace: boolean,
+  ): Promise<void> {
+    const open = await this.repo.findOpenUpload(questionId);
+    if (!open) return;
+    if (!replace && !this.isExpired(open)) {
+      throw new TestFileError(
+        'UPLOAD_IN_PROGRESS',
+        'Another upload is open for this question; resume it or abandon it first',
+        { upload: await this.sessionView(open) },
+      );
+    }
+    await this.repo.deleteUpload(open.id);
   }
 
   async uploadFile(
@@ -439,7 +468,72 @@ export class TestFilesService {
 
   async getSession(orgId: number, questionId: number, uploadId: string) {
     await this.question(orgId, questionId);
+    return this.sessionView(await this.upload(questionId, uploadId));
+  }
+
+  /** The question's open session, to resume after a closed tab; null if none. */
+  async openSession(orgId: number, questionId: number) {
+    const question = await this.question(orgId, questionId);
+    const open = await this.repo.findOpenUpload(question.id);
+    return open && !this.isExpired(open) ? this.sessionView(open) : null;
+  }
+
+  /** Discards an open session: nothing staged in it reaches the live tests. */
+  async abandonSession(orgId: number, questionId: number, uploadId: string) {
+    await this.question(orgId, questionId);
     const upload = await this.upload(questionId, uploadId);
+    if (upload.status === 'committed') {
+      throw new TestFileError(
+        'UPLOAD_CLOSED',
+        'This upload was already committed; there is nothing to abandon',
+      );
+    }
+    await this.repo.deleteUpload(upload.id);
+    return { uploadId: upload.id, abandoned: true };
+  }
+
+  /** The full text of one file staged in a session (to revisit a saved test). */
+  async sessionFile(
+    orgId: number,
+    questionId: number,
+    uploadId: string,
+    fileName: string,
+  ) {
+    const { test, kind } = parseFileName(fileName);
+    await this.question(orgId, questionId);
+    const upload = await this.upload(questionId, uploadId);
+    const meta = upload.files?.[fileName];
+    if (!meta) {
+      throw new TestFileError(
+        'FILE_NOT_FOUND',
+        `${fileName} is not in this upload`,
+        { fileName },
+      );
+    }
+    return this.fileView(fileName, test, kind, meta);
+  }
+
+  /**
+   * A stored file in full. An input file holds exactly one line per
+   * parameter, in order, so splitting it on line breaks gives the values.
+   */
+  private async fileView(
+    fileName: string,
+    test: string,
+    kind: 'in' | 'out',
+    meta: { sha256: string; bytes: number },
+  ) {
+    return {
+      fileName,
+      test,
+      kind,
+      bytes: meta.bytes,
+      sha256: meta.sha256,
+      text: await this.text(meta.sha256),
+    };
+  }
+
+  private async sessionView(upload: UploadRow) {
     const status =
       upload.status === 'committed'
         ? 'committed'
@@ -462,6 +556,7 @@ export class TestFilesService {
       testsUploaded,
       files: publicFiles(upload.files),
       committedVersion,
+      createdBy: Number(upload.createdBy),
     };
   }
 
@@ -524,11 +619,14 @@ export class TestFilesService {
       upload.signature,
       'SIGNATURE_CHANGED',
     );
-    const { tests, totalBytes, numericHints } = pairFiles(
-      upload.files,
-      this.config,
-      upload.testCount,
-    );
+    const paired = pairFiles(upload.files, this.config, upload.testCount);
+    const { totalBytes, numericHints } = paired;
+    // Published tests are numbered by position (01, 02, ...): a deleted test
+    // leaves no gap, whatever the files were called while uploading.
+    const tests = paired.tests.map((test, index) => ({
+      ...test,
+      name: sequentialName(index, paired.tests.length),
+    }));
     try {
       const { set, previousVersion } = await this.repo.commit(upload, {
         questionId: question.id,
@@ -578,6 +676,219 @@ export class TestFilesService {
         out: { bytes: t.out.bytes, preview: t.out.preview },
       })),
     };
+  }
+
+  /** The question's published version, checked against the version the client saw. */
+  private async activeForChange(
+    question: QuestionRow,
+    baseVersion?: number | null,
+  ): Promise<TestSetRow> {
+    if (!question.activeTestSetId) {
+      throw new TestFileError(
+        'NO_ACTIVE_TESTS',
+        'This question has no uploaded test cases',
+      );
+    }
+    const active = await this.testSet(question.activeTestSetId);
+    if (baseVersion !== undefined && (baseVersion ?? null) !== active.version) {
+      throw new TestFileError(
+        'VERSION_CONFLICT',
+        `The tests are now at version ${active.version}; reload and try again`,
+        { currentVersion: active.version },
+      );
+    }
+    return active;
+  }
+
+  /** The full text of one file of the published version (to edit a test). */
+  async activeFile(orgId: number, questionId: number, fileName: string) {
+    const { test, kind } = parseFileName(fileName);
+    const question = await this.question(orgId, questionId);
+    const active = await this.activeForChange(question);
+    const entry = active.tests.find((t) => t.name === test);
+    if (!entry) {
+      throw new TestFileError(
+        'FILE_NOT_FOUND',
+        `${fileName} is not in the published tests`,
+        { fileName },
+      );
+    }
+    return this.fileView(fileName, test, kind, entry[kind]);
+  }
+
+  /**
+   * Publishes `files` as the next version in one step, for a change that needs
+   * no new values from the admin (delete a test, remove inputs). An open
+   * session blocks it, the same as it blocks a second session.
+   */
+  private async publishDirect(
+    orgId: number,
+    question: QuestionRow,
+    userId: number,
+    active: TestSetRow,
+    signature: Signature,
+    files: Record<string, FileMeta>,
+    testCount: number,
+  ) {
+    await this.clearOpenSession(question.id, false);
+    const uploadId = randomUUID();
+    await this.repo.createUpload({
+      id: uploadId,
+      questionId: question.id,
+      baseVersion: active.version,
+      signature,
+      testCount,
+      files,
+      createdBy: Number(userId),
+      expiresAt: new Date(Date.now() + this.config.sessionTtlMs).toISOString(),
+    });
+    try {
+      const { result } = await this.commit(
+        orgId,
+        question.id,
+        uploadId,
+        userId,
+        {},
+      );
+      return result;
+    } catch (err) {
+      // Nothing was published: don't leave the session blocking the question.
+      await this.repo.deleteUpload(uploadId).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /**
+   * Deletes one test of the published version; the tests after it move up one
+   * number. Published as a new version, so a running submission is unaffected.
+   */
+  async deleteTest(
+    orgId: number,
+    questionId: number,
+    userId: number,
+    testName: string,
+    baseVersion?: number | null,
+  ) {
+    const question = await this.question(orgId, questionId);
+    const active = await this.activeForChange(question, baseVersion);
+    const kept = active.tests.filter((t) => t.name !== testName);
+    if (kept.length === active.tests.length) {
+      throw new TestFileError(
+        'TEST_NOT_FOUND',
+        `Test case ${String(testName).slice(0, 80)} is not in the published tests`,
+        { testName: String(testName).slice(0, 80) },
+      );
+    }
+    if (kept.length < this.config.minTests) {
+      throw new TestFileError(
+        'TOO_FEW_TESTS',
+        `A question needs at least ${this.config.minTests} test cases; add another before deleting this one`,
+        { minimum: this.config.minTests, remaining: kept.length },
+      );
+    }
+    const files = this.filesFromSet({ ...active, tests: kept });
+    return this.publishDirect(
+      orgId,
+      question,
+      userId,
+      active,
+      active.signature,
+      files,
+      kept.length,
+    );
+  }
+
+  /**
+   * Removes inputs from the published tests: the same tests without those
+   * values, as a new version. `inputs` is the new list, each entry naming the
+   * position (`from`) it had before; types and the output type stay as they
+   * are. A change of type needs new values, so it goes through a session.
+   */
+  async removeInputs(
+    orgId: number,
+    questionId: number,
+    userId: number,
+    body: {
+      inputs: { name?: string; from: number }[];
+      baseVersion?: number | null;
+    },
+  ) {
+    const question = await this.question(orgId, questionId);
+    const active = await this.activeForChange(question, body?.baseVersion);
+    const old = active.signature.inputs;
+    const list = Array.isArray(body?.inputs) ? body.inputs : [];
+    const keep = list.map((input) => Number(input?.from));
+    const ordered = keep.every(
+      (from, i) =>
+        Number.isInteger(from) &&
+        from >= 0 &&
+        from < old.length &&
+        (i === 0 || from > keep[i - 1]),
+    );
+    if (!ordered || keep.length === 0 || keep.length >= old.length) {
+      throw new TestFileError(
+        'INVALID_SIGNATURE',
+        `Send the inputs to keep, in their current order, each with "from" = its current position (0 to ${old.length - 1}); at least one input must stay and at least one must go`,
+        { current: old },
+      );
+    }
+    const signature = validateSignature({
+      inputs: keep.map((from, i) => ({
+        name: list[i].name ?? old[from].name,
+        type: old[from].type,
+      })),
+      output: active.signature.output,
+    });
+    await this.assertMatchesInline(
+      question.id,
+      signature,
+      'SIGNATURE_MISMATCH',
+    );
+
+    const outputHints: NumericHints = active.numericHints?.$return
+      ? { $return: 'double' }
+      : {};
+    const files: Record<string, FileMeta> = {};
+    await mapLimit(active.tests, 4, async (test) => {
+      // A stored input file has exactly one line per parameter.
+      const lines = (await this.text(test.in.sha256)).split('\n');
+      if (lines.length !== old.length) {
+        throw new Error(
+          `stored inputs of test ${test.name} do not match its ${old.length} parameters`,
+        );
+      }
+      const canonical = canonicalInput(
+        keep.map((from) => lines[from]).join('\n'),
+        signature,
+        `${test.name}.in`,
+      );
+      const sha256 = sha256Hex(canonical.text);
+      await this.store.put(sha256, canonical.text);
+      this.texts.set(sha256, canonical.text);
+      files[`${test.name}.in`] = {
+        sha256,
+        bytes: Buffer.byteLength(canonical.text),
+        preview: preview(canonical.text),
+        warnings: [],
+        numericHints: canonical.numericHints,
+        fromVersion: active.version,
+      };
+      files[`${test.name}.out`] = {
+        ...test.out,
+        warnings: [],
+        numericHints: outputHints,
+        fromVersion: active.version,
+      };
+    });
+    return this.publishDirect(
+      orgId,
+      question,
+      userId,
+      active,
+      signature,
+      files,
+      active.tests.length,
+    );
   }
 
   // ------------------------------------------------------------ judge side

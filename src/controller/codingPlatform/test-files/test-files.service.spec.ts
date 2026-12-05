@@ -47,6 +47,17 @@ function setup(overrides: Partial<Record<string, any>> = {}) {
       uploads.set(row.id, { ...row, status: 'open', committedTestSetId: null });
     }),
     findUpload: jest.fn(async (id) => uploads.get(id) ?? null),
+    findOpenUpload: jest.fn(
+      async (questionId) =>
+        [...uploads.values()].find(
+          (u) => u.questionId === questionId && u.status === 'open',
+        ) ?? null,
+    ),
+    deleteUpload: jest.fn(async (id) => {
+      if (uploads.get(id)?.status !== 'open') return false;
+      uploads.delete(id);
+      return true;
+    }),
     addUploadFile: jest.fn(async (id, name, meta) => {
       const upload = uploads.get(id);
       if (!upload || upload.status !== 'open') return null;
@@ -123,7 +134,8 @@ describe('createSession', () => {
       testCount: 20,
       files: {},
     });
-    expect(session.limits.maxTests).toBe(200);
+    // 2 to 20 test cases per question.
+    expect(session.limits).toMatchObject({ minTests: 2, maxTests: 20 });
     expect(repo.createUpload).toHaveBeenCalledWith(
       expect.objectContaining({
         questionId: QUESTION,
@@ -160,14 +172,19 @@ describe('createSession', () => {
     ).toBe('INVALID_SIGNATURE');
     expect(
       await codeOf(
-        service.createSession(ORG, QUESTION, USER, declare({ testCount: 0 })),
+        service.createSession(ORG, QUESTION, USER, declare({ testCount: 1 })),
       ),
     ).toBe('INVALID_TEST_COUNT');
     expect(
       await codeOf(
-        service.createSession(ORG, QUESTION, USER, declare({ testCount: 201 })),
+        service.createSession(ORG, QUESTION, USER, declare({ testCount: 21 })),
       ),
     ).toBe('INVALID_TEST_COUNT');
+    expect(
+      await codeOf(
+        service.createSession(ORG, QUESTION, USER, declare({ inputs: [] })),
+      ),
+    ).toBe('INVALID_SIGNATURE');
     expect(
       await codeOf(
         service.createSession(ORG, QUESTION, USER, declare({ testCount: 2.5 })),
@@ -502,7 +519,7 @@ describe('commit', () => {
     await service.uploadFile(ORG, QUESTION, UPLOAD, '10.out', Buffer.from('0'));
   };
 
-  it('publishes the files as a new version, tests in natural order, then prefetches them', async () => {
+  it('publishes the files as a new version, numbered 01.. in natural order, then prefetches them', async () => {
     const { service, repo, uploads } = setup();
     uploads.set(UPLOAD, openUpload());
     await upload2(service);
@@ -520,7 +537,9 @@ describe('commit', () => {
       previousVersion: null,
       testCount: 2,
     });
-    expect(result.tests.map((t) => t.name)).toEqual(['2', '10']);
+    // Uploaded as 2 and 10: published by position, so there is never a gap.
+    expect(result.tests.map((t) => t.name)).toEqual(['01', '02']);
+    expect(result.tests.map((t) => t.inBytes)).toEqual([5, 2]); // [1.5] before []
     const [, set] = repo.commit.mock.calls[0];
     expect(set).toMatchObject({
       questionId: QUESTION,
@@ -754,6 +773,280 @@ describe('TestFileStore', () => {
     } finally {
       delete process.env.TEST_DISK_CACHE_MB;
     }
+  });
+});
+
+describe('one open session per question', () => {
+  it('refuses a second session, hands back the open one, and replaces it only when asked', async () => {
+    const { service, uploads } = setup();
+    const first = await service.createSession(ORG, QUESTION, USER, declare());
+    const err = await service
+      .createSession(ORG, QUESTION, USER, declare())
+      .catch((e) => e);
+    expect(err.errorCode).toBe('UPLOAD_IN_PROGRESS');
+    expect(err.status).toBe(409);
+    expect(err.details.upload).toMatchObject({
+      uploadId: first.uploadId,
+      status: 'open',
+      testCount: 2,
+      testsUploaded: 0,
+      createdBy: USER,
+    });
+    // The page asks for the open session to resume it after a closed tab.
+    expect(await service.openSession(ORG, QUESTION)).toMatchObject({
+      uploadId: first.uploadId,
+    });
+
+    const second = await service.createSession(
+      ORG,
+      QUESTION,
+      USER,
+      declare({ replaceOpen: true }),
+    );
+    expect(second.uploadId).not.toBe(first.uploadId);
+    expect([...uploads.keys()]).toEqual([second.uploadId]);
+  });
+
+  it('drops an expired open session without being asked', async () => {
+    const { service, uploads } = setup();
+    uploads.set(UPLOAD, {
+      ...openUpload(),
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    expect(await service.openSession(ORG, QUESTION)).toBeNull();
+    const session = await service.createSession(ORG, QUESTION, USER, declare());
+    expect([...uploads.keys()]).toEqual([session.uploadId]);
+  });
+
+  it('abandons an open session, but not a committed one', async () => {
+    const { service, uploads } = setup();
+    uploads.set(UPLOAD, openUpload());
+    expect(await service.abandonSession(ORG, QUESTION, UPLOAD)).toEqual({
+      uploadId: UPLOAD,
+      abandoned: true,
+    });
+    expect(uploads.size).toBe(0);
+    expect(await service.openSession(ORG, QUESTION)).toBeNull();
+
+    uploads.set(UPLOAD, { ...openUpload(), status: 'committed' });
+    expect(await codeOf(service.abandonSession(ORG, QUESTION, UPLOAD))).toBe(
+      'UPLOAD_CLOSED',
+    );
+    expect(
+      await codeOf(
+        service.abandonSession(
+          ORG,
+          QUESTION,
+          '00000000-0000-4000-8000-000000000000',
+        ),
+      ),
+    ).toBe('UPLOAD_NOT_FOUND');
+  });
+
+  it('gives back the full text of a staged file', async () => {
+    const { service, uploads } = setup();
+    uploads.set(UPLOAD, openUpload());
+    const big = JSON.stringify(Array.from({ length: 500 }, (_, i) => ({ i })));
+    await service.uploadFile(ORG, QUESTION, UPLOAD, '01.in', Buffer.from(big));
+    const file = await service.sessionFile(ORG, QUESTION, UPLOAD, '01.in');
+    expect(file).toMatchObject({ fileName: '01.in', test: '01', kind: 'in' });
+    expect(file.text).toBe(big); // all of it, not the 200-character preview
+    expect(file.bytes).toBe(Buffer.byteLength(big));
+    expect(
+      await codeOf(service.sessionFile(ORG, QUESTION, UPLOAD, '01.out')),
+    ).toBe('FILE_NOT_FOUND');
+  });
+});
+
+describe('changing published tests in one step', () => {
+  const three: Signature = {
+    inputs: [
+      { name: 'input1', type: 'arrayOfnum' },
+      { name: 'input2', type: 'str' },
+      { name: 'input3', type: 'int' },
+    ],
+    output: 'int',
+  };
+
+  // A published version (version 4) of `count` tests whose files are in the fake S3.
+  function published(count: number, overrides: Record<string, any> = {}) {
+    const deps = setup({
+      findQuestion: async () => ({
+        id: QUESTION,
+        orgId: ORG,
+        activeTestSetId: 9,
+      }),
+      ...overrides,
+    });
+    const tests = Array.from({ length: count }, (_, i) => {
+      const input = `[${i},${i}.5]\nword ${i}\n${i * 10}`;
+      const output = String(i);
+      deps.store.set(sha256Hex(input), input);
+      deps.store.set(sha256Hex(output), output);
+      const meta = (text: string) => ({
+        sha256: sha256Hex(text),
+        bytes: Buffer.byteLength(text),
+        preview: text,
+      });
+      return {
+        name: String(i + 1).padStart(2, '0'),
+        in: meta(input),
+        out: meta(output),
+      };
+    });
+    deps.repo.findTestSet = jest.fn(async () => ({
+      id: 9,
+      questionId: QUESTION,
+      version: 4,
+      signature: three,
+      numericHints: { input1: 'double' },
+      tests,
+    }));
+    deps.repo.commit = jest.fn(async (upload, set) => {
+      deps.uploads.get(upload.id).status = 'committed';
+      deps.uploads.get(upload.id).committedTestSetId = 500;
+      return {
+        set: { ...set, id: 500, version: 5, createdAt: '2026-12-05T10:00:00Z' },
+        previousVersion: 4,
+      };
+    });
+    return deps;
+  }
+
+  it('gives back the full text of a published file', async () => {
+    const { service } = published(3);
+    const file = await service.activeFile(ORG, QUESTION, '02.in');
+    expect(file.text).toBe('[1,1.5]\nword 1\n10');
+    // One line per input, in order: the edit form splits on line breaks.
+    expect(file.text.split('\n')).toHaveLength(three.inputs.length);
+    expect((await service.activeFile(ORG, QUESTION, '02.out')).text).toBe('1');
+    expect(await codeOf(service.activeFile(ORG, QUESTION, '09.in'))).toBe(
+      'FILE_NOT_FOUND',
+    );
+  });
+
+  it('deletes one test and renumbers the ones after it', async () => {
+    const { service, repo, s3 } = published(4);
+    const result = await service.deleteTest(ORG, QUESTION, USER, '02', 4);
+    expect(result).toMatchObject({
+      version: 5,
+      previousVersion: 4,
+      testCount: 3,
+    });
+    expect(result.tests.map((t) => t.name)).toEqual(['01', '02', '03']);
+    const [upload, set] = repo.commit.mock.calls[0];
+    expect(upload.baseVersion).toBe(4);
+    // Old 03 and 04 moved up; their files are the same, nothing was re-uploaded.
+    expect(set.tests.map((t) => t.out.preview)).toEqual(['0', '2', '3']);
+    expect(set.signature).toEqual(three);
+    expect(s3.put).not.toHaveBeenCalled();
+  });
+
+  it('refuses a delete that leaves fewer than 2, a stale version, an unknown test or no tests', async () => {
+    const two = published(2);
+    const tooFew = await two.service
+      .deleteTest(ORG, QUESTION, USER, '01', 4)
+      .catch((e) => e);
+    expect(tooFew.errorCode).toBe('TOO_FEW_TESTS');
+    expect(tooFew.details).toEqual({ minimum: 2, remaining: 1 });
+    expect(two.repo.commit).not.toHaveBeenCalled();
+
+    const { service } = published(3);
+    expect(await codeOf(service.deleteTest(ORG, QUESTION, USER, '02', 3))).toBe(
+      'VERSION_CONFLICT',
+    );
+    expect(await codeOf(service.deleteTest(ORG, QUESTION, USER, '07', 4))).toBe(
+      'TEST_NOT_FOUND',
+    );
+    expect(
+      await codeOf(setup().service.deleteTest(ORG, QUESTION, USER, '01')),
+    ).toBe('NO_ACTIVE_TESTS');
+  });
+
+  it('is blocked while a session is open, and leaves no session behind when it fails', async () => {
+    const { service, uploads, repo } = published(3);
+    uploads.set(UPLOAD, openUpload());
+    expect(await codeOf(service.deleteTest(ORG, QUESTION, USER, '02', 4))).toBe(
+      'UPLOAD_IN_PROGRESS',
+    );
+    expect(repo.commit).not.toHaveBeenCalled();
+
+    uploads.clear();
+    repo.commit = jest.fn(async () => {
+      throw new TestFileError('VERSION_CONFLICT', 'someone was faster');
+    });
+    expect(await codeOf(service.deleteTest(ORG, QUESTION, USER, '02', 4))).toBe(
+      'VERSION_CONFLICT',
+    );
+    expect(uploads.size).toBe(0);
+  });
+
+  it('removes inputs from every test case and keeps the other values', async () => {
+    const { service, repo, store } = published(3);
+    const result = await service.removeInputs(ORG, QUESTION, USER, {
+      inputs: [
+        { name: 'input1', from: 0 },
+        { name: 'input2', from: 2 },
+      ],
+      baseVersion: 4,
+    });
+    expect(result).toMatchObject({ version: 5, testCount: 3 });
+    const [, set] = repo.commit.mock.calls[0];
+    expect(set.signature).toEqual({
+      inputs: [
+        { name: 'input1', type: 'arrayOfnum' },
+        { name: 'input2', type: 'int' },
+      ],
+      output: 'int',
+    });
+    // The middle value is gone from every test; outputs are untouched.
+    expect(set.tests.map((t) => store.get(t.in.sha256))).toEqual([
+      '[0,0.5]\n0',
+      '[1,1.5]\n10',
+      '[2,2.5]\n20',
+    ]);
+    expect(set.tests.map((t) => t.out.preview)).toEqual(['0', '1', '2']);
+    expect(set.numericHints).toEqual({ input1: 'double' });
+  });
+
+  it('refuses a removal that is not a plain removal, or that the inline tests contradict', async () => {
+    const { service, repo } = published(3);
+    const bad = (inputs: any) =>
+      codeOf(service.removeInputs(ORG, QUESTION, USER, { inputs }));
+    expect(await bad([{ from: 0 }, { from: 1 }, { from: 2 }])).toBe(
+      'INVALID_SIGNATURE',
+    ); // nothing removed
+    expect(await bad([])).toBe('INVALID_SIGNATURE'); // nothing kept
+    expect(await bad([{ from: 2 }, { from: 0 }])).toBe('INVALID_SIGNATURE'); // reordered
+    expect(await bad([{ from: 5 }])).toBe('INVALID_SIGNATURE'); // no such input
+    expect(await bad([{ name: '1x', from: 0 }])).toBe('INVALID_SIGNATURE');
+    expect(
+      await codeOf(
+        service.removeInputs(ORG, QUESTION, USER, {
+          inputs: [{ from: 0 }],
+          baseVersion: 3,
+        }),
+      ),
+    ).toBe('VERSION_CONFLICT');
+    expect(repo.commit).not.toHaveBeenCalled();
+
+    // The question's small test cases still use all three inputs.
+    const withInline = published(3, {
+      firstInlineTest: async () => ({
+        inputs: three.inputs.map((p) => ({
+          parameterName: p.name,
+          parameterType: p.type,
+        })),
+        expectedOutput: { parameterType: 'int' },
+      }),
+    });
+    expect(
+      await codeOf(
+        withInline.service.removeInputs(ORG, QUESTION, USER, {
+          inputs: [{ from: 0 }],
+        }),
+      ),
+    ).toBe('SIGNATURE_MISMATCH');
   });
 });
 

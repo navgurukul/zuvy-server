@@ -129,6 +129,7 @@ export function validateSignature(signature: Signature): Signature {
   const problems: string[] = [];
   const inputs = Array.isArray(signature?.inputs) ? signature.inputs : null;
   if (!inputs) problems.push('inputs must be a list of { name, type }');
+  if (inputs && inputs.length < 1) problems.push('at least 1 parameter');
   if (inputs && inputs.length > MAX_PARAMETERS) {
     problems.push(`at most ${MAX_PARAMETERS} parameters`);
   }
@@ -669,6 +670,16 @@ export function canonicalInput(
     );
     const { line } = lineAndColumn(text, pos);
     pos = lineEnd;
+    // Every value is required: an empty line is not a valid text value.
+    if (raw.length === 0) {
+      throw badValue(
+        fileName,
+        parameter.name,
+        parameter.type,
+        line,
+        'it is empty',
+      );
+    }
     const value = primitiveValue(parameter.type, raw);
     if (value === null) {
       throw badValue(
@@ -728,6 +739,10 @@ export function canonicalOutput(
     };
   }
   if (type === 'str') {
+    // Every value is required: an empty file is not an expected output.
+    if (text.length === 0) {
+      throw badValue(fileName, 'the output', type, 1, 'it is empty');
+    }
     // Any text, several lines allowed; Judge0 ignores trailing whitespace.
     return {
       text: text.replace(/\s+$/, ''),

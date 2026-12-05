@@ -32,6 +32,7 @@ import {
   TestCaseDto,
   CreateTestUploadDto,
   CommitTestUploadDto,
+  RemoveInputsDto,
 } from './dto/codingPlatform.dto';
 import { TestFilesService } from './test-files/test-files.service';
 import { errorBody, TestFileError } from './test-files/test-files.errors';
@@ -639,6 +640,161 @@ export class CodingPlatformController {
   ) {
     return this.sendTestFiles(res, STATUS_CODES.OK, 'Active test set', () =>
       this.testFilesService.activeSet(orgId, questionId),
+    );
+  }
+
+  @Get('/:orgId/questions/:questionId/test-uploads')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary:
+      "The question's open upload session, to resume it after a closed tab (null if none)",
+  })
+  @ApiBearerAuth('JWT-auth')
+  async getOpenTestUpload(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'Open upload session', () =>
+      this.testFilesService.openSession(orgId, questionId),
+    );
+  }
+
+  @Delete('/:orgId/questions/:questionId/test-uploads/:uploadId')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary:
+      'Abandon an open upload session: what was staged is discarded, the published tests are untouched',
+  })
+  @ApiBearerAuth('JWT-auth')
+  async abandonTestUpload(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Param('uploadId') uploadId: string,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'Upload abandoned', () =>
+      this.testFilesService.abandonSession(orgId, questionId, uploadId),
+    );
+  }
+
+  @Get('/:orgId/questions/:questionId/test-uploads/:uploadId/files/:fileName')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary: 'The full text of one file staged in an upload session',
+  })
+  @ApiBearerAuth('JWT-auth')
+  async getStagedTestFile(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Param('uploadId') uploadId: string,
+    @Param('fileName') fileName: string,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'Test file', () =>
+      this.testFilesService.sessionFile(orgId, questionId, uploadId, fileName),
+    );
+  }
+
+  @Get('/:orgId/questions/:questionId/test-sets/active/files/:fileName')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary:
+      'The full text of one file of the published tests (01.in / 01.out), to edit a test case',
+  })
+  @ApiBearerAuth('JWT-auth')
+  async getActiveTestFile(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Param('fileName') fileName: string,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'Test file', () =>
+      this.testFilesService.activeFile(orgId, questionId, fileName),
+    );
+  }
+
+  @Delete('/:orgId/questions/:questionId/test-sets/active/tests/:testName')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary:
+      'Delete one published test case; the ones after it move up one number',
+  })
+  @ApiQuery({
+    name: 'baseVersion',
+    required: false,
+    type: Number,
+    description: 'The version the admin is looking at',
+  })
+  @ApiBearerAuth('JWT-auth')
+  @TrackAction({
+    action: 'edit_codingquestion',
+    resourceType: 'codingQuestion',
+    displayType: 'a coding problem',
+    permissionName: 'editCodingQuestion',
+    getResourceName: (_result, params) =>
+      params?.questionId
+        ? `uploaded tests of question #${params.questionId}`
+        : 'uploaded tests',
+  })
+  async deleteActiveTest(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Param('testName') testName: string,
+    @Query('baseVersion') baseVersion: string,
+    @Req() req,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'Test case deleted', () =>
+      this.testFilesService.deleteTest(
+        orgId,
+        questionId,
+        req.user[0].id,
+        testName,
+        baseVersion === undefined || baseVersion === ''
+          ? undefined
+          : Number(baseVersion),
+      ),
+    );
+  }
+
+  @Post('/:orgId/questions/:questionId/test-sets/active/remove-inputs')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'instructor', 'ops')
+  @ApiOperation({
+    summary:
+      'Remove inputs from every published test case in one step (no type changes)',
+  })
+  @ApiBearerAuth('JWT-auth')
+  @TrackAction({
+    action: 'edit_codingquestion',
+    resourceType: 'codingQuestion',
+    displayType: 'a coding problem',
+    permissionName: 'editCodingQuestion',
+    getResourceName: (_result, params) =>
+      params?.questionId
+        ? `uploaded tests of question #${params.questionId}`
+        : 'uploaded tests',
+  })
+  async removeTestInputs(
+    @Param('orgId') orgId: number,
+    @Param('questionId') questionId: number,
+    @Body() body: RemoveInputsDto,
+    @Req() req,
+    @Res() res: Response,
+  ) {
+    return this.sendTestFiles(res, STATUS_CODES.OK, 'Inputs removed', () =>
+      this.testFilesService.removeInputs(
+        orgId,
+        questionId,
+        req.user[0].id,
+        body,
+      ),
     );
   }
 }

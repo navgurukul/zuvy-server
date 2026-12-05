@@ -167,9 +167,50 @@ export class TestFilesRepository {
     createdBy: number;
     expiresAt: string;
   }): Promise<void> {
-    await db
-      .insert(zuvyCodingTestUploads)
-      .values({ ...row, status: 'open' } as any);
+    try {
+      await db
+        .insert(zuvyCodingTestUploads)
+        .values({ ...row, status: 'open' } as any);
+    } catch (err: any) {
+      // The unique index allows one open session per question; two requests at
+      // the same moment end here instead of both passing the service's check.
+      if ((err?.code ?? err?.cause?.code) === '23505') {
+        throw new TestFileError(
+          'UPLOAD_IN_PROGRESS',
+          'Another upload is open for this question; resume it or abandon it first',
+        );
+      }
+      throw err;
+    }
+  }
+
+  /** The question's open session, expired or not (at most one exists). */
+  async findOpenUpload(questionId: number): Promise<UploadRow | null> {
+    const rows = await db
+      .select()
+      .from(zuvyCodingTestUploads)
+      .where(
+        and(
+          eq(zuvyCodingTestUploads.questionId, questionId),
+          eq(zuvyCodingTestUploads.status, 'open'),
+        ),
+      )
+      .limit(1);
+    return (rows[0] as unknown as UploadRow) ?? null;
+  }
+
+  /** Discards an open session (its staged files are simply left unused). */
+  async deleteUpload(id: string): Promise<boolean> {
+    const rows = await db
+      .delete(zuvyCodingTestUploads)
+      .where(
+        and(
+          eq(zuvyCodingTestUploads.id, id),
+          eq(zuvyCodingTestUploads.status, 'open'),
+        ),
+      )
+      .returning({ id: zuvyCodingTestUploads.id });
+    return rows.length > 0;
   }
 
   async findUpload(id: string): Promise<UploadRow | null> {

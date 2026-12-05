@@ -29,6 +29,8 @@ export interface TestFilesConfig {
   maxInBytes: number;
   /** Largest cleaned .out file (bytes). Judge0 caps program output at 1 MB by default. */
   maxOutBytes: number;
+  /** Fewest tests in one version. */
+  minTests: number;
   /** Most tests in one version. */
   maxTests: number;
   /** Most cleaned bytes in one version, all files together. */
@@ -50,7 +52,9 @@ export function testFilesConfig(): TestFilesConfig {
     ),
     maxInBytes: Math.round(positiveNumber('TEST_UPLOAD_MAX_IN_MB', 5) * MB),
     maxOutBytes: Math.round(positiveNumber('TEST_UPLOAD_MAX_OUT_MB', 1) * MB),
-    maxTests: Math.floor(positiveNumber('TEST_UPLOAD_MAX_TESTS', 200)),
+    // 2 to 20 tests per question (the product's rule); 20 is also one Judge0 batch.
+    minTests: Math.floor(positiveNumber('TEST_UPLOAD_MIN_TESTS', 2)),
+    maxTests: Math.floor(positiveNumber('TEST_UPLOAD_MAX_TESTS', 20)),
     maxTotalBytes: Math.round(
       positiveNumber('TEST_UPLOAD_MAX_TOTAL_MB', 30) * MB,
     ),
@@ -73,6 +77,7 @@ export function publicLimits(config: TestFilesConfig = testFilesConfig()) {
     maxRawFileBytes: config.maxRawFileBytes,
     maxInBytes: config.maxInBytes,
     maxOutBytes: config.maxOutBytes,
+    minTests: config.minTests,
     maxTests: config.maxTests,
     maxTotalBytes: config.maxTotalBytes,
     fileNamePattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\.(in|out)$',

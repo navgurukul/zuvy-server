@@ -28,7 +28,11 @@ export type TestFileErrorCode =
   | 'INVALID_SIGNATURE'
   | 'SIGNATURE_MISMATCH'
   | 'INVALID_TEST_COUNT'
-  | 'TEST_COUNT_MISMATCH';
+  | 'TEST_COUNT_MISMATCH'
+  | 'UPLOAD_IN_PROGRESS'
+  | 'NO_ACTIVE_TESTS'
+  | 'TEST_NOT_FOUND'
+  | 'TOO_FEW_TESTS';
 
 const STATUS: Record<TestFileErrorCode, number> = {
   INVALID_FILE_NAME: 400,
@@ -61,6 +65,13 @@ const STATUS: Record<TestFileErrorCode, number> = {
   INVALID_TEST_COUNT: 422,
   // At commit: the number of tests differs from the number declared.
   TEST_COUNT_MISMATCH: 422,
+  // Another upload session is open for the question (one at a time).
+  UPLOAD_IN_PROGRESS: 409,
+  // The question has no published uploaded tests.
+  NO_ACTIVE_TESTS: 404,
+  TEST_NOT_FOUND: 404,
+  // The change would leave fewer tests than the minimum.
+  TOO_FEW_TESTS: 422,
 };
 
 export class TestFileError extends Error {
