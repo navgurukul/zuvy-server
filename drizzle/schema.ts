@@ -1900,7 +1900,7 @@ export const zuvyCodingQuestions = main.table("zuvy_coding_questions", {
     onDelete: 'cascade'
   }).notNull(),
   // The published version of the question's uploaded (hidden) tests that
-  // Submit judges; NULL = none (migration 0049).
+  // Submit judges; NULL = none (migration 0050).
   activeTestSetId: integer('active_test_set_id').references(
     (): AnyPgColumn => zuvyCodingTestSets.id,
     { onDelete: 'set null' },
@@ -1955,7 +1955,7 @@ export const zuvyTestCasesSubmission = main.table("zuvy_test_cases_submission", 
   createdAt: timestamp("created_at", { withTimezone: true, mode: 'string' }).defaultNow(),
   version: varchar('version', { length: 10 }),
   // Results of uploaded (hidden) tests: the version and test name judged;
-  // testcastId stays NULL for them (migration 0049).
+  // testcastId stays NULL for them (migration 0050).
   testSetId: integer('test_set_id').references(
     (): AnyPgColumn => zuvyCodingTestSets.id,
     { onDelete: 'set null' },
@@ -3594,7 +3594,7 @@ export const zuvyAfeReportRuns = main.table('zuvy_afe_report_runs', {
   sentAt: timestamp('sent_at', { withTimezone: true, mode: 'string' }),
 });
 
-// Uploaded (hidden) tests of a coding question (migration 0049,
+// Uploaded (hidden) tests of a coding question (migration 0050,
 // docs/test-case-upload.md). The files live in S3 under
 // coding-tests/blobs/<sha256>.gz; these tables hold metadata only.
 //
@@ -3652,3 +3652,44 @@ export const zuvyCodingTestUploads = main.table('zuvy_coding_test_uploads', {
     .defaultNow(),
   expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
 });
+
+// Per-user "Reading & display" accessibility preferences (migration 0049).
+// One row per user; missing row means the standard defaults apply.
+export const zuvyReadingDisplaySettings = main.table(
+  'zuvy_reading_display_settings',
+  {
+    id: serial('id').primaryKey().notNull(),
+    userId: bigint('user_id', { mode: 'bigint' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    font: varchar('font', { length: 40 }).notNull().default('standard'),
+    textSize: integer('text_size').notNull().default(100),
+    lineSpacing: varchar('line_spacing', { length: 20 })
+      .notNull()
+      .default('standard'),
+    widerSpacing: boolean('wider_spacing').notNull().default(false),
+    pageColor: varchar('page_color', { length: 20 }).notNull().default('white'),
+    readAloud: boolean('read_aloud').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => ({
+    uniqUserId: unique('zuvy_reading_display_settings_user_id_unique').on(
+      table.userId,
+    ),
+  }),
+);
+
+export const zuvyReadingDisplaySettingsRelations = relations(
+  zuvyReadingDisplaySettings,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [zuvyReadingDisplaySettings.userId],
+      references: [users.id],
+    }),
+  }),
+);

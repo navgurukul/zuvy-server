@@ -929,7 +929,7 @@ Still to check (infrastructure, not code):
 
 ### Deploying
 
-1. Apply `drizzle/migrations/0049_coding_test_sets.sql` **before** deploying the code. It only adds tables and nullable columns, and is safe to run twice. Without it, every query that reads all columns of `zuvy_coding_questions` fails.
+1. Apply `drizzle/migrations/0050_coding_test_sets.sql` **before** deploying the code. It only adds tables and nullable columns, and is safe to run twice. Without it, every query that reads all columns of `zuvy_coding_questions` fails.
 2. Nothing in `.env` is required. Uploaded files use the existing `S3_BUCKET_NAME`, `S3_REGION` (default `ap-south-1`), `S3_ACCESS_KEY_ID` and `S3_SECRET_KEY_ACCESS`, and the judge keeps using `RAPID_BASE_URL`, `RAPID_API_KEY` and `RAPID_HOST`.
 3. Optional settings (defaults in brackets): `TEST_UPLOAD_MAX_FILE_MB` (16), `TEST_UPLOAD_MAX_IN_MB` (5), `TEST_UPLOAD_MAX_OUT_MB` (1), `TEST_UPLOAD_MAX_TESTS` (200), `TEST_UPLOAD_MAX_TOTAL_MB` (30), `TEST_UPLOAD_SESSION_HOURS` (24), `TEST_CACHE_MAX_MB` (256), `TEST_DISK_CACHE_MB` (1024; 0 = off), `TEST_DISK_CACHE_DIR` (the system temp folder + `/zuvy-test-files`), `JUDGE0_MAX_BATCH_SIZE` (otherwise read once from `GET /config_info`, falling back to 20), `JUDGE0_MAX_BATCH_MB` (8), `JUDGE0_PARALLEL_BATCHES` (2).
 4. Set nginx `client_max_body_size` to 20 MB.
@@ -963,4 +963,4 @@ Still to check (infrastructure, not code):
 ### Tests
 
 - Unit tests in `src/controller/codingPlatform/**/*.spec.ts`: format, cache, Judge0 batching, service, middleware, and the controller routes with the real middleware.
-- An end-to-end test of migration 0049, the repository and the services on an in-memory Postgres (PGlite) with fake S3 and Judge0. It was run outside the repo; no shared database was used.
+- An end-to-end test of migration 0050, the repository and the services on an in-memory Postgres (PGlite) with fake S3 and Judge0. It was run outside the repo; no shared database was used.

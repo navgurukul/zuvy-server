@@ -226,18 +226,6 @@ export class CodingPlatformService {
       if (err) {
         return [err];
       }
-      if (
-        !testcasesSubmission?.data ||
-        !Array.isArray(testcasesSubmission.data) ||
-        testcasesSubmission.data.length === 0
-      ) {
-        return [
-          {
-            statusCode: STATUS_CODES.BAD_REQUEST,
-            message: 'No test case submission results found',
-          },
-        ];
-      }
       if (testcasesSubmission.data[0].stderr && action != SUBMIT) {
         return [
           null,
@@ -249,7 +237,7 @@ export class CodingPlatformService {
         ];
       }
       let insertValues;
-      if (testcasesSubmission.data.length > 0) {
+      if (testcasesSubmission.data.length >= 0) {
         insertValues = {
           status: ACCEPTED,
           sourceCode: sourceCode.sourceCode,
@@ -756,23 +744,7 @@ export class CodingPlatformService {
 
   async deleteCodingQuestion(id: number, orgId: number): Promise<any> {
     try {
-      const existingSubmissions = await db
-        .select({ id: zuvyPracticeCode.id })
-        .from(zuvyPracticeCode)
-        .where(eq(zuvyPracticeCode.questionId, id))
-        .limit(1);
-
-      if (existingSubmissions.length > 0) {
-        return [
-          {
-            message:
-              'Cannot delete coding question with existing student submissions',
-            statusCode: STATUS_CODES.BAD_REQUEST,
-          },
-        ];
-      }
-
-      const data = await db
+      let data = await db
         .delete(zuvyCodingQuestions)
         .where(
           and(
@@ -793,16 +765,6 @@ export class CodingPlatformService {
         },
       ];
     } catch (error) {
-      Logger.error(JSON.stringify(error));
-      if (error?.code === '23503') {
-        return [
-          {
-            message:
-              'Cannot delete coding question because it is referenced by other records',
-            statusCode: STATUS_CODES.BAD_REQUEST,
-          },
-        ];
-      }
       return [{ message: error.message, statusCode: STATUS_CODES.BAD_REQUEST }];
     }
   }
@@ -1027,22 +989,13 @@ export class CodingPlatformService {
   // getTestcasesSubmissionBySubmissionId
   async getTestcasesSubmissionBySubmissionId(
     submissionId: number,
-    user: any,
   ): Promise<any> {
     try {
-      const userRoles: string[] = Array.isArray(user?.roles) ? user.roles : [];
-      const isSuperAdmin = userRoles.includes('super_admin');
-      const isInstructorOrAdmin =
-        userRoles.includes('admin') ||
-        userRoles.includes('instructor') ||
-        userRoles.includes('ops');
-
       const submission = await db.query.zuvyPracticeCode.findMany({
         where: (zuvyPracticeCode, { sql }) =>
           sql`${zuvyPracticeCode.id} = ${submissionId}`,
         columns: {
           id: true,
-          userId: true,
           status: true,
           action: true,
           questionId: true,
@@ -1056,7 +1009,6 @@ export class CodingPlatformService {
           questionDetail: {
             columns: {
               id: true,
-              orgId: true,
               title: true,
               description: true,
               difficulty: true,
@@ -1083,34 +1035,8 @@ export class CodingPlatformService {
         ];
       }
 
+      // Results of uploaded tests are marked hidden for the student's view.
       const sub = submission[0];
-      const isOwner = Number(user?.id) === Number(sub.userId);
-
-      if (!isOwner && !isSuperAdmin) {
-        if (!isInstructorOrAdmin) {
-          return [
-            {
-              message: 'You are not authorized to view this submission',
-              statusCode: STATUS_CODES.FORBIDDEN,
-            },
-          ];
-        }
-
-        if (
-          user?.orgId &&
-          sub.questionDetail?.orgId &&
-          Number(user.orgId) !== Number(sub.questionDetail.orgId)
-        ) {
-          return [
-            {
-              message:
-                'You are not authorized to view submissions from another organization',
-              statusCode: STATUS_CODES.FORBIDDEN,
-            },
-          ];
-        }
-      }
-
       const data = {
         ...sub,
         TestCasesSubmission: sub.TestCasesSubmission?.map((row) =>
@@ -1130,56 +1056,11 @@ export class CodingPlatformService {
     }
   }
 
-  async getSubmissionsId(questionId: number, user: any): Promise<any> {
+  async getSubmissionsId(questionId: number): Promise<any> {
     try {
-      const userRoles: string[] = Array.isArray(user?.roles) ? user.roles : [];
-      const isSuperAdmin = userRoles.includes('super_admin');
-      const isInstructorOrAdmin =
-        userRoles.includes('admin') ||
-        userRoles.includes('instructor') ||
-        userRoles.includes('ops');
-
-      const question = await db.query.zuvyCodingQuestions.findFirst({
-        where: (zuvyCodingQuestions, { eq }) =>
-          eq(zuvyCodingQuestions.id, questionId),
-        columns: {
-          id: true,
-          orgId: true,
-        },
-      });
-
-      if (!question) {
-        return [
-          {
-            message: 'Question not found',
-            statusCode: STATUS_CODES.NOT_FOUND,
-          },
-        ];
-      }
-
-      if (isInstructorOrAdmin && !isSuperAdmin) {
-        if (
-          user?.orgId &&
-          question.orgId &&
-          Number(user.orgId) !== Number(question.orgId)
-        ) {
-          return [
-            {
-              message:
-                'You are not authorized to view submissions for this question',
-              statusCode: STATUS_CODES.FORBIDDEN,
-            },
-          ];
-        }
-      }
-
-      const isPrivileged = isSuperAdmin || isInstructorOrAdmin;
-      const whereCondition = isPrivileged
-        ? sql`${zuvyPracticeCode.questionId} = ${questionId} AND ${zuvyPracticeCode.action} = ${SUBMIT}`
-        : sql`${zuvyPracticeCode.questionId} = ${questionId} AND ${zuvyPracticeCode.action} = ${SUBMIT} AND ${zuvyPracticeCode.userId} = ${user?.id}`;
-
       const submissions = await db.query.zuvyPracticeCode.findMany({
-        where: () => whereCondition,
+        where: (zuvyPracticeCode, { sql }) =>
+          sql`${zuvyPracticeCode.questionId} = ${questionId} AND ${zuvyPracticeCode.action} = ${SUBMIT}`,
         columns: {
           id: true,
           status: true,

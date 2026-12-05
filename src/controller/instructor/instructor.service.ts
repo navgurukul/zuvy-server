@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { db } from '../../db/index';
 import { helperVariable } from 'src/constants/helper';
-import { eq, sql, inArray, and, ilike, or } from 'drizzle-orm';
+import { eq, sql, inArray, and } from 'drizzle-orm';
+import * as _ from 'lodash';
 import { zuvyBatches, zuvySessions } from 'drizzle/schema';
 import { STATUS_CODES } from 'src/helpers';
 
@@ -92,95 +93,108 @@ export class InstructorService {
           null,
         ];
       }
-      const batchIds = batches.map((batch) => batch.id);
-      const batchMap = new Map(batches.map((batch) => [batch.id, batch.name]));
-      const currentTime = new Date();
-
-      const classDetails = await db.query.zuvySessions.findMany({
-        where: (session) =>
-          and(
-            inArray(session.batchId, batchIds),
-            or(
-              eq(session.status, helperVariable.upcoming),
-              eq(session.status, helperVariable.ongoing),
-            ),
-          ),
-        with: {
-          bootcampDetail: {
-            columns: {
-              id: true,
-              name: true,
+      var upcomingCount = 0;
+      var ongoingCount = 0;
+      for (const batch of batches) {
+        const currentTime = new Date();
+        const classDetails = await db.query.zuvySessions.findMany({
+          where: (session, { sql }) =>
+            sql`${session.batchId} = ${batch.id} 
+             AND (${session.status} = ${helperVariable.upcoming} OR ${session.status} = ${helperVariable.ongoing})`,
+          with: {
+            bootcampDetail: {
+              columns: {
+                id: true,
+                name: true,
+              },
             },
           },
-        },
-      });
-
-      const ongoingClasses = [];
-      const upcomingClasses = [];
-
-      for (const classObj of classDetails as any[]) {
-        const startTime = new Date(classObj.startTime);
-        const endTime = new Date(classObj.endTime);
-        const { bootcampDetail, ...rest } = classObj;
-        const formattedClass = {
-          ...rest,
-          bootcampName: bootcampDetail?.name,
-          batchId: classObj.batchId,
-          batchName: batchMap.get(classObj.batchId) || '',
-        };
-
-        if (currentTime >= startTime && currentTime <= endTime) {
-          ongoingClasses.push({
-            ...formattedClass,
-            status: helperVariable.ongoing,
-          });
-        } else if (currentTime < startTime) {
-          upcomingClasses.push(formattedClass);
+        });
+        const sortedClasses = _.orderBy(
+          classDetails,
+          (classObj) => new Date(classObj.startTime),
+          'asc',
+        );
+        const ongoingClasses = [];
+        const upcomingClasses = [];
+        for (const classObj of sortedClasses) {
+          const startTime = new Date(classObj.startTime);
+          const endTime = new Date(classObj.endTime);
+          if (currentTime >= startTime && currentTime <= endTime) {
+            const { status, ...rest } = classObj;
+            ongoingClasses.push({ ...rest, status: helperVariable.ongoing });
+          } else if (currentTime < startTime) {
+            upcomingClasses.push(classObj);
+          }
         }
-      }
+        upcomingCount = upcomingCount + upcomingClasses.length;
+        ongoingCount = ongoingCount + ongoingClasses.length;
+        const paginatedUpcomingClasses = upcomingClasses.slice(
+          offset,
+          limit + offset,
+        );
+        const paginatedOngoingClasses = ongoingClasses.slice(
+          offset,
+          limit + offset,
+        );
+        let filteredClasses;
+        let filteredOngoingClasses = paginatedOngoingClasses;
 
-      let filteredUpcomingClasses;
-      switch (timeFrame) {
-        case '1 week':
-          filteredUpcomingClasses = upcomingClasses.filter((classObj) => {
-            const startTime = new Date(classObj.startTime);
-            return (
-              startTime <=
-              new Date(currentTime.getTime() + 7 * 24 * 60 * 60 * 1000)
-            );
-          });
-          break;
-        case '2 weeks':
-          filteredUpcomingClasses = upcomingClasses.filter((classObj) => {
-            const startTime = new Date(classObj.startTime);
-            return (
-              startTime <=
-              new Date(currentTime.getTime() + 14 * 24 * 60 * 60 * 1000)
-            );
-          });
-          break;
-        default:
-          filteredUpcomingClasses = upcomingClasses;
-          break;
-      }
+        switch (timeFrame) {
+          case '1 week':
+            filteredClasses = paginatedUpcomingClasses.filter((classObj) => {
+              const startTime = new Date(classObj.startTime);
+              return (
+                startTime <=
+                new Date(currentTime.getTime() + 7 * 24 * 60 * 60 * 1000)
+              );
+            });
+            break;
+          case '2 weeks':
+            filteredClasses = paginatedUpcomingClasses.filter((classObj) => {
+              const startTime = new Date(classObj.startTime);
+              return (
+                startTime <=
+                new Date(currentTime.getTime() + 14 * 24 * 60 * 60 * 1000)
+              );
+            });
+            break;
+          default:
+            filteredClasses = paginatedUpcomingClasses;
+            break;
+        }
 
-      filteredUpcomingClasses.sort(
+        const batchUpcomingClasses = filteredClasses.map((classObj) => {
+          const { bootcampDetail, ...rest } = classObj;
+          return {
+            ...rest,
+            bootcampName: bootcampDetail.name,
+            batchId: batch.id,
+            batchName: batch.name,
+          };
+        });
+
+        const batchOngoingClasses = filteredOngoingClasses.map((classObj) => {
+          const { bootcampDetail, ...rest } = classObj;
+          return {
+            ...rest,
+            bootcampName: bootcampDetail.name,
+            batchId: batch.id,
+            batchName: batch.name,
+          };
+        });
+        responses.upcoming.push(...batchUpcomingClasses);
+        responses.ongoing.push(...batchOngoingClasses);
+      }
+      const totalClasses = upcomingCount + ongoingCount;
+      responses.upcoming.sort(
         (a, b) =>
           new Date(a.startTime).getTime() - new Date(b.startTime).getTime(),
       );
-      ongoingClasses.sort(
+      responses.ongoing.sort(
         (a, b) =>
           new Date(a.startTime).getTime() - new Date(b.startTime).getTime(),
       );
-
-      responses.upcoming = filteredUpcomingClasses.slice(
-        offset,
-        limit + offset,
-      );
-      responses.ongoing = ongoingClasses;
-
-      const totalClasses =
-        filteredUpcomingClasses.length + ongoingClasses.length;
 
       return [
         null,
@@ -280,7 +294,9 @@ export class InstructorService {
             lt(sessions.endTime, helperVariable.currentISOTime),
             startDate ? gte(sessions.endTime, startDate) : undefined,
             inArray(sessions.batchId, batches),
-            searchTitle ? ilike(sessions.title, `${searchTitle}%`) : undefined,
+            searchTitle
+              ? sql`LOWER(${sessions.title}) LIKE LOWER(${sql.raw(`'${searchTitle}%'`)})`
+              : undefined,
           ),
         orderBy: (sessions, { asc, desc }) =>
           sortBy === 'asc' ? asc(sessions.startTime) : desc(sessions.startTime),

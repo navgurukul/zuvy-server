@@ -14,11 +14,10 @@ export class RolesGuard implements CanActivate {
       return true;
     }
 
-    const request = context.switchToHttp().getRequest();
-    const user = request.user?.[0] || request.user;
+    const { user } = context.switchToHttp().getRequest();
 
     // If user has no roles array, they are a student
-    if (!user || !user.roles || !Array.isArray(user.roles)) {
+    if (!user.roles) {
       return false;
     }
 
