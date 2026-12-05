@@ -6,6 +6,8 @@ const writes = {
   bookingUpdates: [] as any[],
 };
 let claimReturns: any[] = [{ id: 1 }];
+// Emails the admin lookup (selectDistinct ... ) resolves to.
+let mockAdminEmailRows: any[] = [];
 
 const trx = {
   insert: () => ({
@@ -39,6 +41,18 @@ jest.mock('src/db', () => ({
       }),
     }),
     transaction: (cb: (t: any) => Promise<unknown>) => cb(trx),
+    selectDistinct: () => {
+      const chain: any = new Proxy(
+        {},
+        {
+          get: (_t, prop) =>
+            prop === 'then'
+              ? (resolve: (v: any) => void) => resolve(mockAdminEmailRows)
+              : () => chain,
+        },
+      );
+      return chain;
+    },
   },
 }));
 jest.mock('src/services/zoom/zoom.service', () => ({ ZoomService: class {} }));
@@ -90,6 +104,7 @@ describe('MentorAttendanceJob', () => {
     writes.claims.length = 0;
     writes.bookingUpdates.length = 0;
     claimReturns = [{ id: 1 }];
+    mockAdminEmailRows = [];
     FLAGS.MENTOR_NO_SHOW_CREDIT_RULES = true;
     zoom = { getPastMeetingRuns: jest.fn(), getMeeting: jest.fn() };
     mentorSlotService = { recomputeStudentBookingMetrics: jest.fn() };
@@ -197,6 +212,27 @@ describe('MentorAttendanceJob', () => {
     expect(
       mentorSlotService.recomputeStudentBookingMetrics,
     ).not.toHaveBeenCalled();
+  });
+
+  it('an admin watching is not counted as the student (student no-show stays a no-show)', async () => {
+    mockAdminEmailRows = [{ email: 'Ops@Zuvy.org' }];
+    zoom.getPastMeetingRuns.mockResolvedValue([
+      runAtSlot(p(MENTOR, 900), p('ops@zuvy.org', 900)),
+    ]);
+    await checkBooking();
+    expect(writes.claims[0]).toMatchObject({
+      outcome: 'STUDENT_NO_SHOW',
+      creditRefunded: false,
+    });
+  });
+
+  it("an admin who is also the booking's student is still the student", async () => {
+    mockAdminEmailRows = [{ email: 'student@x.org' }];
+    zoom.getPastMeetingRuns.mockResolvedValue([
+      runAtSlot(p(MENTOR, 900), p('student@x.org', 900)),
+    ]);
+    await checkBooking({ ...booking(), studentEmail: 'student@x.org' } as any);
+    expect(writes.claims[0]).toMatchObject({ outcome: 'BOTH_JOINED' });
   });
 
   it('refunds the credit for a mentor no-show (credit rules on by default)', async () => {

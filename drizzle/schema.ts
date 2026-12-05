@@ -481,6 +481,9 @@ export const zuvyBootcampType = main.table('zuvy_bootcamp_type', {
     leaderboardEnabled: boolean('leaderboard_enabled')
     .default(false)
     .notNull(),
+  viewMentorship: boolean('view_mentorship')
+  .default(false)
+  .notNull(),
     
   createdAt: timestamp('created_at', {
     withTimezone: true,
@@ -2114,14 +2117,18 @@ export const zuvyPermissionsRoles = main.table('zuvy_permissions_roles', {
   permissionId: integer('permission_id').notNull().references(() => zuvyPermissions.id),
   roleId: integer('role_id').notNull().references(() => zuvyUserRoles.id),
   orgId: integer('org_id').references(() => zuvyOrganizations.id),
+  // NULL = organization-level assignment; set = assignment for that course only.
+  bootcampId: integer('bootcamp_id').references(() => zuvyBootcamps.id, { onDelete: 'cascade' }),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).defaultNow(),
 },
   (table) => ({
-    uniqRolePermission: unique("uniq_role_permission").on(
-      table.roleId,
-      table.permissionId
-    )
+    uniqRolePermission: uniqueIndex("uniq_role_permission")
+      .on(table.roleId, table.permissionId)
+      .where(sql`bootcamp_id IS NULL`),
+    uniqRolePermissionBootcamp: uniqueIndex("uniq_role_permission_bootcamp")
+      .on(table.roleId, table.permissionId, table.bootcampId)
+      .where(sql`bootcamp_id IS NOT NULL`),
   })
 );
 export const zuvyPermissionsRolesRelations = relations(zuvyPermissionsRoles, ({ many }) => ({
@@ -3011,6 +3018,11 @@ export const zuvyMentorSlotBooking = main.table(
       .notNull()
       .references(() => zuvyOrganizations.id, { onDelete: 'cascade' }),
 
+    /* Course this booking belongs to (null on older bookings) */
+    bootcampId: integer('bootcamp_id').references(() => zuvyBootcamps.id, {
+      onDelete: 'set null',
+    }),
+
     /* Original booking state */
     status: varchar('status', { length: 50 }).default('confirmed'),
 
@@ -3022,6 +3034,9 @@ export const zuvyMentorSlotBooking = main.table(
     /*Google Calendar Integration  */
     googleEventId: varchar('google_event_id', { length: 255 }),
     meetingLink: varchar('meeting_link', { length: 500 }),
+    // The student's own registered Zoom link (no registration form; joins
+    // under their name and email). Only ever shown to the booking's student.
+    studentJoinUrl: text('student_join_url'),
 
     /* Zoom Integration */
     isZoomMeet: boolean('is_zoom_meet').default(true),
@@ -3036,12 +3051,24 @@ export const zuvyMentorSlotBooking = main.table(
       withTimezone: true,
     }),
     rescheduleProposedSlotId: integer('reschedule_proposed_slot_id'),
+    // 'pending' | 'accepted' | 'declined' | 'expired' (kept after the answer)
     rescheduleStatus: varchar('reschedule_status', {
       length: 50,
     }),
+    /* Migration 0052 */
+    rescheduleReason: text('reschedule_reason'),
+    acceptedRescheduleCount: integer('accepted_reschedule_count')
+      .default(0)
+      .notNull(),
+    // The pending request holds a seat (and licence) on the proposed slot.
+    rescheduleSeatHeld: boolean('reschedule_seat_held')
+      .default(false)
+      .notNull(),
 
     /* Cancellation */
     cancellationReason: text('cancellation_reason'),
+    cancellationCategory: text('cancellation_category'),
+    cancellationAskedBy: varchar('cancellation_asked_by', { length: 20 }),
     cancelledBy: varchar('cancelled_by', { length: 50 }),
     cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
 
@@ -3049,6 +3076,10 @@ export const zuvyMentorSlotBooking = main.table(
     joinedAt: timestamp('joined_at', { withTimezone: true }),
     leftAt: timestamp('left_at', { withTimezone: true }),
     durationAttended: integer('duration_attended'),
+
+    /* Per-person live join times (filled from Zoom join events) */
+    mentorJoinedAt: timestamp('mentor_joined_at', { withTimezone: true }),
+    studentJoinedAt: timestamp('student_joined_at', { withTimezone: true }),
 
     /* Mentor Feedback (PRD aligned) */
     mentorFeedback: jsonb('mentor_feedback'),
@@ -3090,22 +3121,78 @@ export const zuvyMentorSlotBooking = main.table(
       table.slotAvailabilityId,
     ),
     mentorIdx: index('idx_booking_mentor').on(table.mentorUserId),
+    orgIdx: index('idx_booking_org').on(table.organizationId),
+    bootcampIdx: index('idx_booking_bootcamp').on(table.bootcampId),
     lifecycleIdx: index('idx_booking_lifecycle').on(
       table.sessionLifecycleState,
     ),
     feedbackIdx: index('idx_booking_feedback_pending').on(
       table.mentorFeedbackSubmittedAt,
     ),
+    // Created by migration 0052; declared here so drizzle-kit push keeps it.
+    reschedulePendingIdx: index('idx_booking_reschedule_pending')
+      .on(table.rescheduleStatus)
+      .where(sql`${table.rescheduleStatus} = 'pending'`),
   }),
 );
 
+/**
+ * One row per join→leave interval of a participant in a mentor booking's
+ * Zoom meeting, written from meeting.participant_joined / _left webhooks.
+ * A person who drops and rejoins gets several rows. joined_at is null only
+ * while a leave event has arrived before its join (out-of-order delivery);
+ * left_at is null while the participant is still in the meeting.
+ */
+export const zuvyMentorSessionAttendanceIntervals= main.table(
+  'zuvy_mentor_session_attendance_intervals',
+  {
+    id: serial('id').primaryKey().notNull(),
+
+    bookingId: integer('booking_id')
+      .notNull()
+      .references(() => zuvyMentorSlotBooking.id, {
+        onDelete: 'cascade',
+      }),
+
+    // MENTOR | STUDENT | UNMATCHED
+    participantRole: varchar('participant_role', {
+      length: 16,
+    }).notNull(),
+
+    zoomParticipantKey: text('zoom_participant_key').notNull(),
+
+    joinedAt: timestamp('joined_at', {
+      withTimezone: true,
+    }),
+
+    leftAt: timestamp('left_at', {
+      withTimezone: true,
+    }),
+
+    createdAt: timestamp('created_at', {
+      withTimezone: true,
+    }).defaultNow(),
+  },
+  (table) => ({
+    uniqInterval: unique('uniq_mentor_attendance_interval').on(
+      table.bookingId,
+      table.zoomParticipantKey,
+      table.joinedAt,
+    ),
+
+    bookingRoleIdx: index('idx_mentor_attendance_booking_role').on(
+      table.bookingId,
+      table.participantRole,
+    ),
+  }),
+);
 /* ============================================================================
    SESSION ATTENDANCE (from the Zoom participant report)
    One row per booking, written by MentorAttendanceJob after the session ends.
    Kept out of zuvy_mentor_slot_booking so reading bookings doesn't depend on
    it. The credit recount (cancelBooking, the attendance job) and
    completeSession DO read it, so migration
-   0047_mentor_session_attendance.sql must be applied before deploying.
+   0049_mentor_session_attendance.sql must be applied before deploying.
 ============================================================================ */
 
 export const zuvyMentorSessionAttendance = main.table(
@@ -3269,6 +3356,66 @@ export const zuvyStudentBookingMetrics = main.table(
   },
   (table) => ({
     userIdx: uniqueIndex('idx_student_metrics_user').on(table.userId),
+  }),
+);
+
+/* Mentorship rules Ops can change without a release (migration 0050).
+   Read through MentorshipConfigService; see that file for the keys. */
+export const zuvyMentorshipConfig = main.table('zuvy_mentorship_config', {
+  key: varchar('key', { length: 64 }).primaryKey(),
+  value: jsonb('value').notNull(),
+  description: text('description'),
+  updatedBy: bigint('updated_by', { mode: 'bigint' }).references(
+    () => users.id,
+    { onDelete: 'set null' },
+  ),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+/* The fixed list of mentor skills (migration 0051). MentorSkillsService
+   matches names, slugs and aliases ignoring case, spaces, dots and ".js". */
+export const zuvySkills = main.table(
+  'zuvy_skills',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    slug: varchar('slug', { length: 100 }).notNull(),
+    aliases: jsonb('aliases').$type<string[]>().default([]).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    slugUnique: unique('zuvy_skills_slug_unique').on(table.slug),
+  }),
+);
+
+/* Which skills each mentor has (migration 0051). */
+export const zuvyMentorSkills = main.table(
+  'zuvy_mentor_skills',
+  {
+    mentorUserId: bigint('mentor_user_id', { mode: 'bigint' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => zuvySkills.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: 'zuvy_mentor_skills_pk',
+      columns: [table.mentorUserId, table.skillId],
+    }),
+    skillIdx: index('zuvy_mentor_skills_skill_idx').on(table.skillId),
   }),
 );
 
