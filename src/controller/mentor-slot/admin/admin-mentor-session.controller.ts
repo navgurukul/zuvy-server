@@ -8,6 +8,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UseGuards,
   UsePipes,
   ValidationPipe,
@@ -28,6 +29,8 @@ import { AdminCancelSessionDto } from './dto/cancel-session.dto';
 import { AdminMentorSessionExportService } from './admin-mentor-session-export.service';
 import { ExportSessionsQueryDto } from './dto/export-sessions.dto';
 import { SessionsListQueryDto } from './dto/sessions-list.dto';
+import type { Response } from 'express';
+import { CSV_CONTENT_TYPE, attachmentHeader, toCsv } from './export-csv.util';
 
 // Do NOT add @SkipOrgCheck() here: orgId must always go through the org guard.
 @ApiTags('Admin Mentor Sessions')
@@ -59,16 +62,29 @@ export class AdminMentorSessionController {
   @Get('export')
   @ApiOperation({
     summary:
-      'Every mentor session matching the filters (not only the current page), as JSON rows for the CSV download. Times are IST.',
+      'Every mentor session matching the filters (not only the current page). format=csv: the CSV file itself; otherwise JSON rows (limit=N for a preview). Times are IST.',
   })
   @ApiResponse({
     status: 403,
     description:
       'Other organisation, not an admin, or mentorship off for the course',
   })
-  async exportSessions(@Req() req, @Query() query: ExportSessionsQueryDto) {
+  async exportSessions(
+    @Req() req,
+    @Query() query: ExportSessionsQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const user = Array.isArray(req.user) ? req.user[0] : req.user;
-    return this.exportService.exportSessions(user, query);
+    if (query.format !== 'csv') {
+      return this.exportService.exportSessions(user, query);
+    }
+    const data = await this.exportService.exportSessions(user, {
+      ...query,
+      limit: undefined,
+    });
+    res.setHeader('Content-Type', CSV_CONTENT_TYPE);
+    res.setHeader('Content-Disposition', attachmentHeader(data.fileName));
+    return toCsv(data.columns, data.sessions as Record<string, unknown>[]);
   }
 
   @Get('overview')

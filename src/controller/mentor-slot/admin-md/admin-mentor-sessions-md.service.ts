@@ -5,6 +5,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  EXPORT_COLUMNS,
+  courseSessionToExportRow,
+  toCsv,
+} from '../admin/export-csv.util';
+import {
   SQL,
   and,
   asc,
@@ -653,6 +658,27 @@ export class AdminMentorSessionsService {
     };
   }
 
+  /**
+   * The course "Download CSV" file, written here so the browser downloads a
+   * file instead of loading every session. Same columns, IST times and
+   * labels as the organisation export (EXPORT_COLUMNS).
+   */
+  async exportSessionsCsv(
+    user: AdminRequester,
+    query: AdminMentorSessionsFilterDto,
+  ): Promise<{ fileName: string; csv: string }> {
+    const { data } = await this.getSessionsData(user, query);
+    const course = (data[0] as any)?.courseName as string | undefined;
+    const slug = (course || `course-${query.bootcampId ?? 'all'}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return {
+      fileName: `mentorship-sessions_${slug || 'course'}.csv`,
+      csv: toCsv(EXPORT_COLUMNS, data.map(courseSessionToExportRow)),
+    };
+  }
+
   /* ==========================================================================
      METRICS
   ========================================================================== */
@@ -1128,6 +1154,7 @@ export class AdminMentorSessionsService {
       isZoomMeet: boolean | null;
       zoomMeetingId: string | null;
       slotStart: Date | null;
+      slotEnd?: Date | null;
     }[],
     now: Date,
   ) {
@@ -1196,6 +1223,7 @@ export class AdminMentorSessionsService {
             meetingEndedAt: endedByMeeting.get(row.zoomMeetingId) ?? null,
             now,
             scheduledStart: row.slotStart ? new Date(row.slotStart) : null,
+            scheduledEnd: row.slotEnd ? new Date(row.slotEnd) : null,
           },
         ),
       );

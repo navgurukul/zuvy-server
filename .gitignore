@@ -2,6 +2,10 @@
 /dist
 /node_modules
 
+# Zoom recordings the recording worker downloads before uploading (real
+# session videos: never commit)
+/temp-recordings/
+
 # env
 .env
 /src/service-account.json

@@ -29,22 +29,30 @@ BEGIN
 END $$;
 
 -- Postgres keeps the old names on the primary key, foreign key and id
--- sequence after a table rename; give them the new names too.
+-- sequence after a table rename; give them the new names too. Only when they
+-- belong to the renamed table: a database that has both tables (the old one
+-- kept alongside the new) keeps the old table's names, so this can re-run.
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_constraint
-             WHERE conname = 'zuvy_mentor_booking_attendance_pkey') THEN
+  IF to_regclass('zuvy_mentor_session_attendance') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM pg_constraint
+             WHERE conname = 'zuvy_mentor_booking_attendance_pkey'
+               AND conrelid = to_regclass('zuvy_mentor_session_attendance')) THEN
     ALTER TABLE "zuvy_mentor_session_attendance"
       RENAME CONSTRAINT "zuvy_mentor_booking_attendance_pkey"
       TO "zuvy_mentor_session_attendance_pkey";
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_constraint
-             WHERE conname = 'zuvy_mentor_booking_attendance_mentor_booking_id_fkey') THEN
+  IF to_regclass('zuvy_mentor_session_attendance') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM pg_constraint
+             WHERE conname = 'zuvy_mentor_booking_attendance_mentor_booking_id_fkey'
+               AND conrelid = to_regclass('zuvy_mentor_session_attendance')) THEN
     ALTER TABLE "zuvy_mentor_session_attendance"
       RENAME CONSTRAINT "zuvy_mentor_booking_attendance_mentor_booking_id_fkey"
       TO "zuvy_mentor_session_attendance_mentor_booking_id_fkey";
   END IF;
-  IF to_regclass('zuvy_mentor_booking_attendance_id_seq') IS NOT NULL THEN
+  IF to_regclass('zuvy_mentor_booking_attendance_id_seq') IS NOT NULL
+     AND to_regclass('zuvy_mentor_session_attendance_id_seq') IS NULL
+     AND to_regclass('zuvy_mentor_booking_attendance') IS NULL THEN
     ALTER SEQUENCE "zuvy_mentor_booking_attendance_id_seq"
       RENAME TO "zuvy_mentor_session_attendance_id_seq";
   END IF;

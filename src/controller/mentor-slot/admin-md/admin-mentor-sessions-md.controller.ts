@@ -5,6 +5,7 @@ import {
   ParseIntPipe,
   Query,
   Req,
+  Res,
   UseGuards,
   UsePipes,
   ValidationPipe,
@@ -21,10 +22,13 @@ import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 // import { RequirePermissions } from 'src/rbac/decorators/require-permissions.decorator';
 import { AdminMentorSessionsService } from './admin-mentor-sessions-md.service';
 import {
+  AdminMentorSessionsExportDto,
   AdminMentorSessionsFilterDto,
   AdminMentorSessionsQueryDto,
   AdminMentorsQueryDto,
 } from './dto/admin-mentor-sessions-query.dto';
+import type { Response } from 'express';
+import { CSV_CONTENT_TYPE, attachmentHeader } from '../admin/export-csv.util';
 
 @ApiTags('Course Admin Mentor Sessions')
 @ApiBearerAuth('JWT-auth')
@@ -61,11 +65,12 @@ export class AdminMentorSessionsController {
 
   @Get('mentor-sessions/export')
   @ApiOperation({
-    summary: 'Return all matching mentorship sessions for client-side export',
+    summary:
+      'All matching mentorship sessions: format=csv returns the CSV file (written by the server), otherwise JSON',
   })
   @ApiResponse({
     status: 200,
-    description: 'Complete mentorship session dataset as JSON',
+    description: 'text/csv with format=csv; otherwise the sessions as JSON',
   })
   @ApiResponse({ status: 403, description: 'Not an admin of the organization' })
   @UsePipes(
@@ -77,12 +82,23 @@ export class AdminMentorSessionsController {
   )
   async exportSessionsData(
     @Req() req,
-    @Query() query: AdminMentorSessionsFilterDto,
+    @Query() query: AdminMentorSessionsExportDto,
+    @Res({ passthrough: true }) res: Response,
   ) {
-    return this.adminMentorSessionsService.exportSessionsData(
+    const { format, ...filters } = query;
+    if (format !== 'csv') {
+      return this.adminMentorSessionsService.exportSessionsData(
+        req.user[0],
+        filters,
+      );
+    }
+    const file = await this.adminMentorSessionsService.exportSessionsCsv(
       req.user[0],
-      query,
+      filters,
     );
+    res.setHeader('Content-Type', CSV_CONTENT_TYPE);
+    res.setHeader('Content-Disposition', attachmentHeader(file.fileName));
+    return file.csv;
   }
 
   @Get('mentor-sessions/metrics')

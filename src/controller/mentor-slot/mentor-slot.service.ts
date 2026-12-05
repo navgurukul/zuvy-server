@@ -1901,17 +1901,44 @@ export class MentorSlotService {
       }
 
       if (isZoomMeet && zoomMeetingId) {
-        try {
-          await this.zoomService.deleteMeeting(zoomMeetingId);
-        } catch (error: any) {
-          this.logger.error(
-            `Failed to delete Zoom meeting ${zoomMeetingId} for cancelled booking ${bookingId}: ${error.message}`,
-          );
-        }
+        await this.removeZoomMeetingOfCancelledBooking(
+          zoomMeetingId,
+          bookingId,
+        );
       }
     }
 
     return result;
+  }
+
+  /**
+   * Deletes the cancelled booking's meeting. Zoom won't delete a meeting
+   * that is running (an admin can cancel a live session), so if the delete
+   * fails the meeting is ended (everyone removed, recording stops) and the
+   * delete tried again. The licence was already freed with the cancellation,
+   * so a meeting left running would be using a licence another session may
+   * now get: that case is logged as an error to follow up.
+   */
+  private async removeZoomMeetingOfCancelledBooking(
+    zoomMeetingId: string,
+    bookingId: number,
+  ) {
+    try {
+      await this.zoomService.deleteMeeting(zoomMeetingId);
+      return;
+    } catch (firstError: any) {
+      // Already gone (deleted earlier, or never created): nothing to end
+      if (/does not exist/i.test(firstError?.message ?? '')) return;
+      try {
+        await this.zoomService.endMeeting(zoomMeetingId);
+        await this.zoomService.deleteMeeting(zoomMeetingId);
+        return;
+      } catch (error: any) {
+        this.logger.error(
+          `Could not end or delete Zoom meeting ${zoomMeetingId} of cancelled booking ${bookingId} (it may still be running): ${firstError.message}; then ${error?.response?.data?.message || error.message}`,
+        );
+      }
+    }
   }
 
   /* ==========================================================================
@@ -3921,42 +3948,19 @@ export class MentorSlotService {
     }
 
     /* ==========================================
-       GET SLOT IDS FOR FILTER WINDOW
-    ========================================== */
-
-    let filteredSlotIds: number[] = [];
-
-    if (fromDate) {
-      const upperBound = filter === 'all' ? null : endOfToday;
-
-      const slots = await db
-        .select({
-          id: zuvyMentorSlotAvailability.id,
-        })
-        .from(zuvyMentorSlotAvailability)
-        .where(
-          upperBound
-            ? and(
-                gte(zuvyMentorSlotAvailability.slotStartDateTime, fromDate),
-                lte(zuvyMentorSlotAvailability.slotStartDateTime, upperBound),
-              )
-            : gte(zuvyMentorSlotAvailability.slotStartDateTime, fromDate),
-        );
-
-      filteredSlotIds = slots.map((s) => s.id);
-    }
-
-    /* ==========================================
        SESSION COUNTS
     ========================================== */
 
+    // The period filters on the session's start, joined in one query. It
+    // used to load the ids of every slot on the platform in the period first,
+    // and an empty period dropped the filter (all-time totals for "30d").
     const bookingConditions: any[] = [
       eq(zuvyMentorSlotBooking.studentUserId, userIdBigInt),
     ];
-
-    if (filteredSlotIds.length > 0) {
+    if (fromDate) {
       bookingConditions.push(
-        inArray(zuvyMentorSlotBooking.slotAvailabilityId, filteredSlotIds),
+        gte(zuvyMentorSlotAvailability.slotStartDateTime, fromDate),
+        lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday),
       );
     }
 
@@ -3980,6 +3984,13 @@ export class MentorSlotService {
       `,
       })
       .from(zuvyMentorSlotBooking)
+      .innerJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotAvailability.id,
+          zuvyMentorSlotBooking.slotAvailabilityId,
+        ),
+      )
       .where(and(...bookingConditions));
 
     /* ==========================================

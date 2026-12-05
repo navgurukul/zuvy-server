@@ -182,6 +182,36 @@ describe('AdminMentorSessionService', () => {
       }
     });
 
+    it('opening the link two days early and leaving is not joining (presence window)', () => {
+      const twoDaysEarly = new Date('2026-11-09T14:00:00Z');
+      const out: any = service.toLiveSession(
+        {
+          ...row(null, twoDaysEarly),
+          intervals: [
+            {
+              participantRole: 'STUDENT',
+              joinedAt: twoDaysEarly,
+              leftAt: new Date('2026-11-09T14:03:00Z'),
+            },
+          ],
+        },
+        at('14:20'),
+      );
+      expect(out.student).toMatchObject({ joined: false, inMeeting: false });
+      expect(out.joinStatus).toBe('no_one_joined');
+    });
+
+    it('joining 30 min early and staying counts from the window start (13:50)', () => {
+      const out: any = live(null, null, [
+        { participantRole: 'STUDENT', joinedAt: at('13:30'), leftAt: null },
+        iv('MENTOR', '13:58'),
+      ]);
+      expect(out.student.joined).toBe(true);
+      expect(out.student.inMeeting).toBe(true);
+      expect(out.student.joinedAt).toBe(at('13:50').toISOString());
+      expect(out.joinStatus).toBe('in_progress');
+    });
+
     it('both in the meeting: in_progress', () => {
       const out: any = live(MENTOR_JOINED, STUDENT_JOINED, [
         iv('MENTOR', '13:58'),
