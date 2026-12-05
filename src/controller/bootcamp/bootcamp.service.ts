@@ -938,9 +938,11 @@ export class BootcampService {
           .from(zuvyCourseModules)
           .where(eq(zuvyCourseModules.bootcampId, id));
         for (const module of modules) {
+          // In this transaction, so a later failure rolls the module back too
           const moduleResult = await this.contentService.deleteModule(
             module.id,
             id,
+            tx,
           );
           if (
             Array.isArray(moduleResult) &&

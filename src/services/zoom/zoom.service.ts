@@ -1211,6 +1211,21 @@ export class ZoomService {
   }
 
   /**
+   * Ends a meeting that is in progress (everyone is removed). Zoom refuses to
+   * delete a running meeting, so a live session that is cancelled is ended
+   * first. Fails harmlessly if the meeting isn't running.
+   */
+  async endMeeting(meetingId: string): Promise<void> {
+    const url = `${this.baseUrl}/meetings/${meetingId}/status`;
+    await axios.put(
+      url,
+      { action: 'end' },
+      { headers: await this.getHeaders() },
+    );
+    this.logger.log(`Zoom meeting ended: ${meetingId}`);
+  }
+
+  /**
    * Get meeting details
    */
   async getMeeting(

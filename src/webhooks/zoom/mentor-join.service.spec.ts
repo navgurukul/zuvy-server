@@ -5,7 +5,6 @@ import { classifyParticipant } from './mentor-join.service';
 const booking = {
   mentorEmail: 'K.Archana@navgurukul.org',
   studentEmail: 'archana21@navgurukul.org',
-  studentName: 'Archana',
 };
 const HOST = 'host-zoom-id';
 
@@ -36,10 +35,10 @@ describe('classifyParticipant', () => {
     ).toBe('student');
   });
 
-  it('student by name when Zoom sends no email', () => {
+  it("a guest typing the student's name is not the student (email only, like attendance)", () => {
     expect(
       classifyParticipant({ email: '', user_name: ' archana ' }, HOST, booking),
-    ).toBe('student');
+    ).toBeNull();
   });
 
   it('an admin with their own email is not counted, even with the same name', () => {

@@ -2,7 +2,15 @@ import { Injectable, Logger } from '@nestjs/common';
 import { alias } from 'drizzle-orm/pg-core';
 import { eq, or, sql } from 'drizzle-orm';
 import { db } from '../../db';
-import { users, zuvyMentorSlotBooking } from '../../../drizzle/schema';
+import {
+  users,
+  zuvyMentorSlotAvailability,
+  zuvyMentorSlotBooking,
+} from '../../../drizzle/schema';
+import {
+  resolveParticipantRole,
+  sessionPresenceWindow,
+} from '../../controller/mentor-slot/attendance/mentor-session-attendance';
 
 export type JoinRole = 'mentor' | 'student' | null;
 
@@ -14,44 +22,30 @@ export interface ZoomParticipant {
   join_time?: string;
 }
 
-const norm = (v?: string | null) => (v || '').trim().toLowerCase();
-
 /**
- * Who a Zoom participant is in a mentor booking.
- * - mentor: email matches the mentor, or they are the meeting host. The
- *   mentor opens the start link, which signs them in as the pooled licence
- *   account, so their email won't match; the host check is what finds them.
- *   This relies on only the mentor ever getting the start link
- *   (getMentorJoinLink): admin responses give the join link only, never
- *   zoomStartUrl, or an admin opening it would count as the mentor.
- * - student: email matches the student; if Zoom sends no email
- *   (guest not signed in), the display name must match the student's name.
+ * Who a Zoom participant is in a mentor booking. Same rule as the attendance
+ * intervals (resolveParticipantRole), so Live now and admin attendance always
+ * agree on who the student is:
+ * - mentor: the meeting host (the mentor opens the start link, signed in as
+ *   the pooled licence account, so their email won't match), or the mentor's
+ *   email. Only the mentor ever gets the start link (getMentorJoinLink).
+ * - student: the student's email. Students are registered on the meeting at
+ *   booking, so Zoom always reports their email; display names are never
+ *   trusted (a guest typing the student's name isn't the student).
  * - anyone else (an admin, a guest): null, never counted.
  */
 export function classifyParticipant(
   participant: ZoomParticipant,
   hostId: string | undefined,
-  booking: {
-    mentorEmail?: string | null;
-    studentEmail?: string | null;
-    studentName?: string | null;
-  },
+  booking: { mentorEmail?: string | null; studentEmail?: string | null },
 ): JoinRole {
-  const email = norm(participant.email);
-
-  if (email && email === norm(booking.mentorEmail)) return 'mentor';
-  if (hostId && participant.id && participant.id === hostId) return 'mentor';
-
-  if (email) {
-    return email === norm(booking.studentEmail) ? 'student' : null;
-  }
-  if (
-    norm(booking.studentName) &&
-    norm(participant.user_name) === norm(booking.studentName)
-  ) {
-    return 'student';
-  }
-  return null;
+  const role = resolveParticipantRole(
+    participant,
+    hostId,
+    booking.mentorEmail,
+    booking.studentEmail,
+  );
+  return role === 'MENTOR' ? 'mentor' : role === 'STUDENT' ? 'student' : null;
 }
 
 @Injectable()
@@ -60,8 +54,12 @@ export class MentorJoinService {
 
   /**
    * Handles meeting.participant_joined. Stores the first join time of the
-   * mentor or student on the mentor booking for this meeting. Returns false
-   * when the meeting isn't a mentor booking.
+   * mentor or student on the mentor booking for this meeting, for joins inside
+   * the session's window only (sessionPresenceWindow): the meeting opens any
+   * time and the student has the link by email, so an early click isn't
+   * attendance. Someone who joins early and stays is recorded when they leave
+   * (MentorParticipantAttendanceService). Returns false when the meeting isn't
+   * a mentor booking.
    */
   async recordParticipantJoined(payload: any): Promise<boolean> {
     const meeting = payload?.object || {};
@@ -78,9 +76,17 @@ export class MentorJoinService {
         id: zuvyMentorSlotBooking.id,
         mentorEmail: mentorUser.email,
         studentEmail: studentUser.email,
-        studentName: studentUser.name,
+        slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
+        slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
       })
       .from(zuvyMentorSlotBooking)
+      .leftJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotBooking.slotAvailabilityId,
+          zuvyMentorSlotAvailability.id,
+        ),
+      )
       .leftJoin(
         mentorUser,
         eq(zuvyMentorSlotBooking.mentorUserId, mentorUser.id),
@@ -111,6 +117,19 @@ export class MentorJoinService {
       ? new Date(participant.join_time)
       : null;
     const joinedAt = parsed && !isNaN(parsed.getTime()) ? parsed : new Date();
+
+    if (booking.slotStart && booking.slotEnd) {
+      const { from, to } = sessionPresenceWindow(
+        booking.slotStart,
+        booking.slotEnd,
+      );
+      if (joinedAt < from || joinedAt > to) {
+        this.logger.log(
+          `Booking ${booking.id}: ${role} joined at ${joinedAt.toISOString()}, outside the session window; not counted as joining`,
+        );
+        return true;
+      }
+    }
 
     // Keep the first join only; rejoins and replays change nothing.
     const column =
