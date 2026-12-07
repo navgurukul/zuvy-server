@@ -20,6 +20,7 @@ import {
   formatForJavaStrict,
   hintSamples,
   inlineCase,
+  judgedTestCase,
   templateParameters,
 } from './test-files/test-files.format';
 import {
@@ -94,6 +95,7 @@ export class CodingPlatformService {
   private async judgeOptions(): Promise<RunOptions> {
     const batchMb = Number(process.env.JUDGE0_MAX_BATCH_MB);
     const parallel = Number(process.env.JUDGE0_PARALLEL_BATCHES);
+    const waitSeconds = Number(process.env.JUDGE0_MAX_WAIT_SECONDS);
     return {
       maxBatchSize: await this.maxBatchSize(),
       maxBatchBytes:
@@ -101,7 +103,14 @@ export class CodingPlatformService {
       parallelBatches:
         Number.isInteger(parallel) && parallel > 0 ? parallel : 2,
       pollIntervalMs: 500,
-      pollAttempts: 30,
+      // Two polls a second, for up to a minute per batch of tests. A shorter
+      // wait turned slow or looping code into "timed out, try again" with
+      // nothing saved, where the code before the uploads waited for the
+      // judge's verdict (Time Limit Exceeded).
+      pollAttempts: Math.ceil(
+        2 *
+          (Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds : 60),
+      ),
     };
   }
 
@@ -422,6 +431,9 @@ export class CodingPlatformService {
             with: {
               testCases: true,
             },
+            // In the order they were judged: the database rewrites a result
+            // when its test case is deleted, which would move it otherwise.
+            orderBy: (result, { asc }) => asc(result.id),
           },
         },
         limit: 1,
@@ -456,10 +468,16 @@ export class CodingPlatformService {
           }),
           questionDetail: practiceCode.questionDetail,
           // Removing languageId from TestCasesSubmission; results of uploaded
-          // tests (testSetId set, testCases null) are marked hidden.
+          // tests (testSetId set, testCases null) are marked hidden. A result
+          // whose inline test case was deleted since gets a stand-in, never
+          // null: the frontend reads testCases.inputs without checking.
           TestCasesSubmission: practiceCode.TestCasesSubmission?.map(
             ({ languageId, ...rest }) =>
-              rest.testSetId ? { ...rest, hidden: true } : rest,
+              rest.testSetId
+                ? { ...rest, hidden: true }
+                : rest.testCases
+                  ? rest
+                  : { ...rest, testCases: judgedTestCase(rest) },
           ),
         };
 
@@ -1037,7 +1055,9 @@ export class CodingPlatformService {
               },
             },
           },
-          TestCasesSubmission: true,
+          TestCasesSubmission: {
+            orderBy: (result, { asc }) => asc(result.id), // as judged, see getPracticeCode
+          },
         },
       });
       if (submission.length === 0) {
