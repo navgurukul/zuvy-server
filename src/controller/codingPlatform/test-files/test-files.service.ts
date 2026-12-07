@@ -17,6 +17,7 @@ import {
   canonicalOutput,
   decodeText,
   FileMeta,
+  inlineValueProblem,
   JAVA_LANGUAGE_ID,
   javaInput,
   javaOutput,
@@ -129,24 +130,27 @@ export class TestFilesService {
   }
 
   /**
-   * A question's inline tests (if it has any) define its starter code, so a
-   * declared signature must match them.
+   * A question's inline tests (if it has any) are judged with the same
+   * program as the uploaded ones, so a declared signature must match every
+   * one of them, not only the first.
    */
   private async assertMatchesInline(
     questionId: number,
     signature: Signature,
     code: TestFileErrorCode,
   ): Promise<void> {
-    const inline = signatureOf(await this.repo.firstInlineTest(questionId));
-    if (inline && !sameSignature(inline, signature)) {
+    const tests = await this.repo.inlineTests(questionId);
+    tests.forEach((test, index) => {
+      const inline = signatureOf(test);
+      if (!inline || sameSignature(inline, signature)) return;
       throw new TestFileError(
         code,
         code === 'SIGNATURE_CHANGED'
-          ? `The question's inline tests changed after this upload started; they now use ${describeSignature(inline)}. Start a new upload`
-          : `The question's inline tests use ${describeSignature(inline)}; declare the same parameters, types and output type`,
-        { expected: inline },
+          ? `The question's inline tests changed after this upload started; test case ${index + 1} now uses ${describeSignature(inline)}. Start a new upload`
+          : `Inline test case ${index + 1} of this question uses ${describeSignature(inline)}; declare the same parameters, types and output type`,
+        { expected: inline, testCaseId: test.id },
       );
-    }
+    });
   }
 
   async testSet(id: number): Promise<TestSetRow> {
@@ -973,10 +977,11 @@ export class TestFilesService {
   }
 
   /**
-   * Refuses a change to a question's inline tests that would give them a
-   * signature different from its uploaded tests (the starter code comes from
-   * the first inline test). No inline tests left is fine: the uploaded version
-   * then defines the parameters. `client` may be a transaction;
+   * Refuses a change to the inline tests of a question that has uploaded
+   * tests, unless every inline test uses the uploaded tests' parameters and
+   * output type and its values fit those types (all of them are judged with
+   * the same program). A question without uploaded tests is not checked, and
+   * no inline tests left is fine. `client` may be a transaction;
    * `excludeTestId` = a test about to be deleted.
    */
   async assertSignatureKept(
@@ -986,20 +991,32 @@ export class TestFilesService {
   ): Promise<void> {
     const active = await this.repo.activeSignature(Number(questionId), client);
     if (!active) return;
-    const first = await this.repo.firstInlineTest(
+    const tests = await this.repo.inlineTests(
       Number(questionId),
       client,
       excludeTestId,
     );
-    if (!first) return;
-    if (!sameSignature(signatureOf(first), active)) {
-      throw new TestFileError(
-        'SIGNATURE_CHANGED',
-        `This question has uploaded tests that use ${describeSignature(active)}, so its inline tests must use the same parameters and output type. ` +
-          'Upload tests with the new parameters first, or keep the parameters as they are.',
-        { expected: active },
-      );
-    }
+    tests.forEach((test, index) => {
+      if (!sameSignature(signatureOf(test), active)) {
+        throw new TestFileError(
+          'SIGNATURE_CHANGED',
+          `This question has uploaded tests that use ${describeSignature(active)}, so every inline test must use the same parameters and output type; test case ${index + 1} does not. ` +
+            'Upload tests with the new parameters first, or keep the parameters as they are.',
+          { expected: active, testCaseId: test.id },
+        );
+      }
+      // A delete adds no values, so it is never refused for the values of
+      // the tests that stay.
+      const problem =
+        excludeTestId === undefined ? inlineValueProblem(test) : null;
+      if (problem) {
+        throw new TestFileError(
+          'BAD_VALUE',
+          `Test case ${index + 1}: ${problem}`,
+          { testCaseId: test.id },
+        );
+      }
+    });
   }
 
   async cleanupExpired(): Promise<number> {

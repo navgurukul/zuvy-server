@@ -910,7 +910,6 @@ These aren't part of this change, but are worth fixing:
 - `add-test-case/:question_id` and `delete-testcase/:id` have no `orgId`, so the org guard skips them: an admin of one org can change another org's tests.
 - One `pg.Client` for the whole app serializes every query, and lets one request's transaction absorb other requests' queries. A `pg.Pool` fixes both; Drizzle runs a pool's transactions on a dedicated connection.
 - `get-coding-question` has no role check and returns every expected output.
-- Updating a question deletes students' per-test results through the cascade (row 5 in [1.4](#14-what-breaks-or-gets-slow-with-big-tests)).
 - The `verify` hook in `main.ts` copies every JSON body into a string, though only the Zoom webhook needs it.
 
 ## 9. Decisions
@@ -929,7 +928,7 @@ Still to check (infrastructure, not code):
 
 ### Deploying
 
-1. Apply `drizzle/migrations/0050_coding_test_sets.sql` **before** deploying the code. It only adds tables and nullable columns, and is safe to run twice. Without it, every query that reads all columns of `zuvy_coding_questions` fails.
+1. Apply `drizzle/migrations/0050_coding_test_sets.sql` **before** deploying the code. It only adds tables and nullable columns, and is safe to run twice. Without it, every query that reads all columns of `zuvy_coding_questions` fails. Then apply `drizzle/migrations/0051_test_case_results_keep.sql`, also before the code and also safe to run twice: it adds `std_in` and `expected_output` to `zuvy_test_cases_submission` and changes its `testcast_id` key from `ON DELETE CASCADE` to `ON DELETE SET NULL`. Without it, Submit and the submission history fail.
 2. Nothing in `.env` is required. Uploaded files use the existing `S3_BUCKET_NAME`, `S3_REGION` (default `ap-south-1`), `S3_ACCESS_KEY_ID` and `S3_SECRET_KEY_ACCESS`, and the judge keeps using `RAPID_BASE_URL`, `RAPID_API_KEY` and `RAPID_HOST`.
 3. Optional settings (defaults in brackets): `TEST_UPLOAD_MAX_FILE_MB` (16), `TEST_UPLOAD_MAX_IN_MB` (5), `TEST_UPLOAD_MAX_OUT_MB` (1), `TEST_UPLOAD_MAX_TESTS` (200), `TEST_UPLOAD_MAX_TOTAL_MB` (30), `TEST_UPLOAD_SESSION_HOURS` (24), `TEST_CACHE_MAX_MB` (256), `TEST_DISK_CACHE_MB` (1024; 0 = off), `TEST_DISK_CACHE_DIR` (the system temp folder + `/zuvy-test-files`), `JUDGE0_MAX_BATCH_SIZE` (otherwise read once from `GET /config_info`, falling back to 20), `JUDGE0_MAX_BATCH_MB` (8), `JUDGE0_PARALLEL_BATCHES` (2).
 4. Set nginx `client_max_body_size` to 20 MB.
@@ -958,7 +957,8 @@ Still to check (infrastructure, not code):
 - **Submission history** (`/submissions/questionId/:id`, `/testcases/submission/:id`): rows for uploaded tests have `testcastId: null`, `testCases: null`, `testSetId`, `testName` and `hidden: true`.
 - **Question responses** (`get-coding-question`, chapter, assessment, `allCodingQuestions`) add `hiddenTestCount`. `get-coding-question` also carries `activeTestSetId`.
 - **Inline results** keep their fields. `stdIn`, `expectedOutput`, `stdout` and `stderr` are cut to 8 KB. For an accepted test, `stdout` shows the expected output, since Judge0 found them equal and its stdout is no longer downloaded.
-- **Add / update / delete test case:** a change that would give the first inline test different parameters from the uploaded tests now returns 409.
+- **Add / update / delete test case, update question:** when the question has uploaded tests, **every** inline test must use the uploaded tests' parameters and output type (409 otherwise), and on add and update every inline value must fit its type by the rules uploaded files follow (400 otherwise; the message names the test case and the value). Starting an upload checks the declared types against every inline test too. Questions without uploaded tests are not checked.
+- **Results survive edits** (migration 0051): Submit stores each inline test's `stdIn` and `expectedOutput` (cut to 8 KB) with its result, and deleting or replacing a test case no longer deletes students' results for it. In the submission history, show a row's own `stdIn` / `expectedOutput` when they are set; `testCases` holds the test case as it is today and is `null` once it was deleted (`testcastId` is `null` too). Both fields are `null` for uploaded tests and for results stored before the migration.
 
 ### Tests
 

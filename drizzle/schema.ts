@@ -1937,14 +1937,21 @@ export const zuvyCodingQuestionsRelation = relations(zuvyTestCases, ({ one, many
 
 export const zuvyTestCasesSubmission = main.table("zuvy_test_cases_submission", {
   id: serial("id").primaryKey().notNull(),
+  // SET NULL, not CASCADE: deleting or replacing an inline test case must not
+  // delete the students' results for it (migration 0051).
   testcastId: integer("testcast_id").references(() => zuvyTestCases.id, {
-    onDelete: 'cascade',
+    onDelete: 'set null',
     onUpdate: 'cascade',
   }),
   status: varchar("status", { length: 255 }),
   token: varchar("token", { length: 255 }),
   languageId: integer("language_id").references(() => zuvyLanguages.id),
   stdout: text("stdout"),
+  // The input and expected output an inline test was judged with (cut to
+  // 8 KB), so an old result still shows them after the test case is edited
+  // or deleted. NULL for uploaded (hidden) tests and for older results.
+  stdIn: text("std_in"),
+  expectedOutput: text("expected_output"),
   submissionId: integer("submission_id").references(() => zuvyPracticeCode.id, {
     onDelete: 'cascade',
     onUpdate: 'cascade',

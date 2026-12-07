@@ -555,6 +555,57 @@ export function jsonTypeProblem(type: string, value: unknown): string | null {
   return bad < 0 ? null : `element ${bad} is ${describeValue(value[bad])}`;
 }
 
+/**
+ * Why the values of an inline test case don't fit their types, by the rules
+ * uploaded files follow, or null if they all do. A simple value is checked as
+ * the one line of text the judge sends for it (inlineCase), so 5 and "5" are
+ * both a valid int.
+ */
+export function inlineValueProblem(test: {
+  inputs?: unknown;
+  expectedOutput?: unknown;
+}): string | null {
+  const problemOf = (type: unknown, value: unknown, isOutput: boolean) => {
+    if (typeof type !== 'string' || !SUPPORTED_TYPES.includes(type)) {
+      return `has the unsupported type ${JSON.stringify(type ?? null)}`;
+    }
+    const wanted = `should be ${TYPE_LABELS[type]}`;
+    if (isJsonType(type)) {
+      const problem =
+        value === undefined ? 'it is empty' : jsonTypeProblem(type, value);
+      return problem ? `${wanted} (${problem})` : null;
+    }
+    if (value === undefined || value === null) return `${wanted} (it is empty)`;
+    if (typeof value === 'object') {
+      return `${wanted} (got ${describeValue(value)})`;
+    }
+    const text = String(value);
+    if (text.length === 0) return `${wanted} (it is empty)`;
+    // Inputs are sent one per line; only a text expected output may span lines.
+    if (/[\r\n]/.test(text) && !(isOutput && type === 'str')) {
+      return `${wanted} (it has more than one line)`;
+    }
+    return primitiveValue(type, text) === null
+      ? `${wanted} (got ${JSON.stringify(text.slice(0, 40))})`
+      : null;
+  };
+  for (const input of Array.isArray(test?.inputs) ? test.inputs : []) {
+    const problem = problemOf(
+      input?.parameterType,
+      input?.parameterValue,
+      false,
+    );
+    if (problem) return `${input?.parameterName ?? 'an input'} ${problem}`;
+  }
+  const output = test?.expectedOutput as any;
+  const problem = problemOf(
+    output?.parameterType,
+    output?.parameterValue,
+    true,
+  );
+  return problem ? `the expected output ${problem}` : null;
+}
+
 function badValue(
   fileName: string,
   parameter: string,
