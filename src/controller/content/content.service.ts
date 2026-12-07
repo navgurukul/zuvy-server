@@ -90,6 +90,7 @@ import {
 } from './dto/content.dto';
 import { STATUS_CODES } from '../../helpers';
 import { helperVariable } from '../../constants/helper';
+import { attachHiddenTestCounts } from '../codingPlatform/test-files/test-files.repository';
 import { ConfigService } from '@nestjs/config';
 import {
   S3Client,
@@ -1571,6 +1572,8 @@ export class ContentService {
 
         chapterDetails[0]['assessmentOutsourseId'] = chapterDetails[0].id;
         let formatedData = await this.formatedChapterDetails(chapterDetails[0]);
+        // Uploaded (hidden) tests are never sent; only their number.
+        await attachHiddenTestCounts(formatedData.CodingQuestions);
 
         formatedData.publishDatetime = chapterDetails[0].publishDatetime;
         formatedData.startDatetime = chapterDetails[0].startDatetime;
@@ -1665,6 +1668,8 @@ export class ContentService {
                   },
                 })
               : [];
+          // Uploaded (hidden) tests are never sent; only their number.
+          await attachHiddenTestCounts(codingProblemDetails);
           modifiedChapterDetails.codingQuestionDetails = codingProblemDetails;
         } else if (chapterDetails[0].topicId == 7) {
           // cleanup: drop the redundant sql`` wrapper, inArray() already produces a valid condition
@@ -3534,6 +3539,8 @@ export class ContentService {
         // Log the error but don't fail the entire request
         userPermissions = { error: 'Failed to fetch permissions' };
       }
+
+      await attachHiddenTestCounts(question);
 
       // Return the results with permissions
       return {
