@@ -52,6 +52,16 @@ function hiddenResult(entry: any) {
   };
 }
 
+/**
+ * The status of a refused inline-test change: 409 when it clashes with the
+ * uploaded tests' parameters, 400 for a value that doesn't fit its type.
+ */
+function inlineTestStatus(error: TestFileError): number {
+  return error.status === 409
+    ? STATUS_CODES.CONFLICT
+    : STATUS_CODES.BAD_REQUEST;
+}
+
 @Injectable()
 export class CodingPlatformService {
   private readonly judge0 = rapidApiJudge0();
@@ -735,7 +745,9 @@ export class CodingPlatformService {
       ];
     } catch (error) {
       if (error instanceof TestFileError) {
-        return [{ message: error.message, statusCode: STATUS_CODES.CONFLICT }];
+        return [
+          { message: error.message, statusCode: inlineTestStatus(error) },
+        ];
       }
       Logger.error(JSON.stringify(error));
       return [{ message: error.message, statusCode: STATUS_CODES.BAD_REQUEST }];
@@ -930,7 +942,7 @@ export class CodingPlatformService {
           return [
             {
               message: signatureError.message,
-              statusCode: STATUS_CODES.CONFLICT,
+              statusCode: inlineTestStatus(signatureError),
             },
           ];
         }
@@ -980,7 +992,9 @@ export class CodingPlatformService {
       ];
     } catch (error) {
       if (error instanceof TestFileError) {
-        return [{ message: error.message, statusCode: STATUS_CODES.CONFLICT }];
+        return [
+          { message: error.message, statusCode: inlineTestStatus(error) },
+        ];
       }
       return [{ message: error.message, statusCode: STATUS_CODES.BAD_REQUEST }];
     }

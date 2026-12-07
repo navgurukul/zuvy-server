@@ -6,6 +6,7 @@ import {
   findJsonError,
   hintSamples,
   inlineCase,
+  inlineValueProblem,
   javaInput,
   javaOutput,
   jsonTypeProblem,
@@ -579,6 +580,72 @@ describe('inlineCase', () => {
         71,
       ),
     ).toThrow('Unsupported input type: graph');
+  });
+});
+
+describe('inlineValueProblem', () => {
+  const one = { parameterType: 'int', parameterValue: 1 };
+  const test = (
+    type: string,
+    value: unknown,
+    expectedOutput: unknown = one,
+  ) => ({
+    inputs: [
+      { parameterName: 'x', parameterType: type, parameterValue: value },
+    ],
+    expectedOutput,
+  });
+
+  it.each([
+    ['int', 5],
+    ['int', '5'], // how the judge sends it is what counts
+    ['long', '9007199254740993'],
+    ['float', '1.5'],
+    ['bool', true],
+    ['bool', 'True'],
+    ['str', 'hello world'],
+    ['char', 'z'],
+    ['arrayOfnum', [1, 2.5]],
+    ['map', { a: 1 }],
+    ['jsonType', null],
+  ])('accepts %s %j', (type, value) => {
+    expect(inlineValueProblem(test(type, value))).toBeNull();
+  });
+
+  it.each([
+    ['int', 'abc', 'x should be a 32-bit integer (got "abc")'],
+    ['int', 2147483648, 'x should be a 32-bit integer (got "2147483648")'],
+    ['int', [1], 'x should be a 32-bit integer (got an array)'],
+    ['int', null, 'x should be a 32-bit integer (it is empty)'],
+    ['str', '', 'x should be a line of text (it is empty)'],
+    ['str', 'a\nb', 'x should be a line of text (it has more than one line)'],
+    ['char', 'ab', 'x should be a single character (got "ab")'],
+    [
+      'arrayOfnum',
+      [1, 'two'],
+      'x should be a JSON array of numbers (element 1 is the text "two")',
+    ],
+    ['map', undefined, 'x should be a JSON object (it is empty)'],
+    ['graph', 1, 'x has the unsupported type "graph"'],
+  ])('refuses %s %j', (type, value, problem) => {
+    expect(inlineValueProblem(test(type, value))).toBe(problem);
+  });
+
+  it('checks the expected output, where only text may span lines', () => {
+    const out = (type: string, value: unknown) =>
+      inlineValueProblem(
+        test('int', 1, { parameterType: type, parameterValue: value }),
+      );
+    expect(out('str', 'a\nb')).toBeNull();
+    expect(out('int', '1\n2')).toBe(
+      'the expected output should be a 32-bit integer (it has more than one line)',
+    );
+    expect(out('bool', 'yes')).toBe(
+      'the expected output should be true or false (got "yes")',
+    );
+    expect(inlineValueProblem({ inputs: [] })).toBe(
+      'the expected output has the unsupported type null',
+    );
   });
 });
 

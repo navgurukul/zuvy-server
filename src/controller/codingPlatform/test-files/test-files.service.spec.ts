@@ -38,7 +38,7 @@ function setup(overrides: Partial<Record<string, any>> = {}) {
       orgId: ORG,
       activeTestSetId: null,
     })),
-    firstInlineTest: jest.fn(async () => null), // no inline tests: all tests are uploaded
+    inlineTests: jest.fn(async () => []), // no inline tests: all tests are uploaded
     inlineTestCount: jest.fn(async () => 0),
     activeSignature: jest.fn(async () => null),
     findTestSet: jest.fn(async () => null),
@@ -196,7 +196,9 @@ describe('createSession', () => {
   });
 
   it('must match the inline tests when the question has them', async () => {
-    const withInline = setup({ firstInlineTest: async () => firstTest });
+    const withInline = setup({
+      inlineTests: async () => [{ id: 11, ...firstTest }],
+    });
     expect(
       await codeOf(
         withInline.service.createSession(ORG, QUESTION, USER, declare()),
@@ -212,7 +214,24 @@ describe('createSession', () => {
       .catch((e) => e);
     expect(err.errorCode).toBe('SIGNATURE_MISMATCH');
     expect(err.status).toBe(409);
-    expect(err.details).toEqual({ expected: signature });
+    expect(err.details).toEqual({ expected: signature, testCaseId: 11 });
+
+    // Every inline test is checked, not only the first.
+    const second = setup({
+      inlineTests: async () => [
+        { id: 11, ...firstTest },
+        {
+          id: 12,
+          ...firstTest,
+          expectedOutput: { parameterType: 'str', parameterValue: 'x' },
+        },
+      ],
+    });
+    const late = await second.service
+      .createSession(ORG, QUESTION, USER, declare())
+      .catch((e) => e);
+    expect(late.errorCode).toBe('SIGNATURE_MISMATCH');
+    expect(late.details.testCaseId).toBe(12);
   });
 
   it('pre-fills from the active version, and checks the version on screen', async () => {
@@ -573,10 +592,9 @@ describe('commit', () => {
     );
 
     const changed = setup({
-      firstInlineTest: async () => ({
-        ...firstTest,
-        expectedOutput: { parameterType: 'str' },
-      }),
+      inlineTests: async () => [
+        { ...firstTest, expectedOutput: { parameterType: 'str' } },
+      ],
     });
     changed.uploads.set(UPLOAD, openUpload());
     expect(
@@ -658,30 +676,66 @@ describe('assertSignatureKept', () => {
     );
     const uploadOnly = setup({
       activeSignature: async () => signature,
-      firstInlineTest: async () => null,
+      inlineTests: async () => [],
     });
     expect(await codeOf(uploadOnly.service.assertSignatureKept(QUESTION))).toBe(
       'no error',
     );
     const kept = setup({
       activeSignature: async () => signature,
-      firstInlineTest: async () => firstTest,
+      inlineTests: async () => [firstTest],
     });
     expect(await codeOf(kept.service.assertSignatureKept(QUESTION))).toBe(
       'no error',
     );
     const changed = setup({
       activeSignature: async () => signature,
-      firstInlineTest: jest.fn(async () => ({ ...firstTest, inputs: [] })),
+      inlineTests: jest.fn(async () => [{ ...firstTest, inputs: [] }]),
     });
     expect(
       await codeOf(changed.service.assertSignatureKept(QUESTION, undefined, 5)),
     ).toBe('SIGNATURE_CHANGED');
-    expect(changed.repo.firstInlineTest).toHaveBeenCalledWith(
+    expect(changed.repo.inlineTests).toHaveBeenCalledWith(
       QUESTION,
       undefined,
       5,
     );
+  });
+
+  it('checks every inline test and its values, but no values on a delete', async () => {
+    const mixed = setup({
+      activeSignature: async () => signature,
+      inlineTests: async () => [
+        firstTest,
+        { ...firstTest, expectedOutput: { parameterType: 'str' } },
+      ],
+    });
+    expect(await codeOf(mixed.service.assertSignatureKept(QUESTION))).toBe(
+      'SIGNATURE_CHANGED',
+    );
+
+    const bad = setup({
+      activeSignature: async () => signature,
+      inlineTests: async () => [
+        firstTest,
+        {
+          id: 13,
+          ...firstTest,
+          expectedOutput: { parameterType: 'int', parameterValue: 'seven' },
+        },
+      ],
+    });
+    const err = await bad.service.assertSignatureKept(QUESTION).catch((e) => e);
+    expect(err.errorCode).toBe('BAD_VALUE');
+    expect(err.status).toBe(422);
+    expect(err.message).toBe(
+      'Test case 2: the expected output should be a 32-bit integer (got "seven")',
+    );
+    expect(err.details).toEqual({ testCaseId: 13 });
+    // Deleting another test is not refused for a value that was already there.
+    expect(
+      await codeOf(bad.service.assertSignatureKept(QUESTION, undefined, 5)),
+    ).toBe('no error');
   });
 });
 
@@ -1032,13 +1086,15 @@ describe('changing published tests in one step', () => {
 
     // The question's small test cases still use all three inputs.
     const withInline = published(3, {
-      firstInlineTest: async () => ({
-        inputs: three.inputs.map((p) => ({
-          parameterName: p.name,
-          parameterType: p.type,
-        })),
-        expectedOutput: { parameterType: 'int' },
-      }),
+      inlineTests: async () => [
+        {
+          inputs: three.inputs.map((p) => ({
+            parameterName: p.name,
+            parameterType: p.type,
+          })),
+          expectedOutput: { parameterType: 'int' },
+        },
+      ],
     });
     expect(
       await codeOf(
