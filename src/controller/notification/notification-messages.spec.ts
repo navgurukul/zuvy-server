@@ -81,6 +81,32 @@ describe('alerts about something that is over', () => {
     ).toBe(true);
   });
 
+  it("an earlier request's alert stays read when a new request is pending", () => {
+    const pending = booking({
+      lifecycleState: 'RESCHEDULE_PENDING',
+      rescheduleStatus: 'pending',
+      rescheduleRequestedAt: new Date('2026-12-01T09:00:00Z'),
+    } as any);
+    // The first request's alert, two days before the current request
+    expect(
+      isAlertExpired(
+        'RESCHEDULE_REQUEST',
+        pending,
+        now,
+        new Date('2026-11-29T09:00:00Z'),
+      ),
+    ).toBe(true);
+    // The current request's own alert
+    expect(
+      isAlertExpired(
+        'RESCHEDULE_REQUEST',
+        pending,
+        now,
+        new Date('2026-12-01T09:00:00.300Z'),
+      ),
+    ).toBe(false);
+  });
+
   it('news alerts never expire, and a missing booking leaves it alone', () => {
     const done = booking({ lifecycleState: 'COMPLETED' });
     for (const type of [

@@ -2856,11 +2856,20 @@ export class ContentService {
     }
   }
 
-  async deleteModule(moduleId: number, bootcampId: number): Promise<any> {
+  /**
+   * Deletes a module and everything under it. Pass `executor` (a transaction)
+   * when this runs inside one, e.g. deleteBootcamp: with the connection pool,
+   * the global `db` is a different connection and would commit on its own.
+   */
+  async deleteModule(
+    moduleId: number,
+    bootcampId: number,
+    executor: any = db,
+  ): Promise<any> {
     // 1. Find all chapters for this module
     let chapterIds: number[] = [];
     try {
-      const chapters = await db
+      const chapters = await executor
         .select({ id: zuvyModuleChapter.id })
         .from(zuvyModuleChapter)
         .where(eq(zuvyModuleChapter.moduleId, moduleId));
@@ -2875,14 +2884,14 @@ export class ContentService {
         null,
       ];
     }
-    const zuvySessionIds = await db
+    const zuvySessionIds = await executor
       .select({ id: zuvySessions.id, meetingId: zuvySessions.meetingId })
       .from(zuvySessions)
       .where(eq(zuvySessions.moduleId, moduleId));
     if (zuvySessionIds.length > 0) {
       const sessionIds = zuvySessionIds.map((r) => r.id);
       const meetingIds = zuvySessionIds.map((s) => s.meetingId);
-      await db
+      await executor
         .update(zuvySessions)
         .set({ chapterId: null, moduleId: null })
         .where(inArray(zuvySessions.id, sessionIds));
@@ -2943,7 +2952,7 @@ export class ContentService {
     for (const { table, column, name } of cascadeChapterTables) {
       try {
         if (chapterIds.length > 0) {
-          await db.delete(table).where(inArray(column, chapterIds));
+          await executor.delete(table).where(inArray(column, chapterIds));
         }
       } catch (err) {
         return [
@@ -2959,7 +2968,7 @@ export class ContentService {
     // 3. Delete chapters
     try {
       if (chapterIds.length > 0) {
-        await db
+        await executor
           .delete(zuvyModuleChapter)
           .where(inArray(zuvyModuleChapter.id, chapterIds));
       }
@@ -2998,7 +3007,7 @@ export class ContentService {
     ];
     for (const { table, column, name } of cascadeModuleTables) {
       try {
-        await db.delete(table).where(eq(column, moduleId));
+        await executor.delete(table).where(eq(column, moduleId));
       } catch (err) {
         return [
           {
@@ -3014,7 +3023,7 @@ export class ContentService {
     let deletedModuleOrder = null;
     let courseName = '';
     try {
-      const courseRes = await db
+      const courseRes = await executor
         .select({ name: zuvyBootcamps.name })
         .from(zuvyBootcamps)
         .where(eq(zuvyBootcamps.id, bootcampId))
@@ -3022,7 +3031,7 @@ export class ContentService {
       courseName = courseRes[0]?.name || '';
     } catch (_) {}
     try {
-      const deleted = await db
+      const deleted = await executor
         .delete(zuvyCourseModules)
         .where(eq(zuvyCourseModules.id, moduleId))
         .returning();
@@ -3034,7 +3043,7 @@ export class ContentService {
       }
       deletedModuleOrder = deleted[0].order;
       // Update order of remaining modules in the bootcamp
-      await db
+      await executor
         .update(zuvyCourseModules)
         .set({ order: sql`${zuvyCourseModules.order}::numeric - 1` })
         .where(

@@ -84,6 +84,56 @@ export interface AttendanceInterval {
   leftAt: Date | null;
 }
 
+/**
+ * Mentorship meetings can be joined at any time and students get the link by
+ * email, so being in the meeting only counts around the session itself: from
+ * 10 minutes before the start (when Join opens on screen) to 15 minutes after
+ * the end. Opening the link two days early is not attendance.
+ */
+export const PRESENCE_BEFORE_START_MS = 10 * 60 * 1000;
+export const PRESENCE_AFTER_END_MS = 15 * 60 * 1000;
+
+export function sessionPresenceWindow(
+  slotStart: Date | string,
+  slotEnd: Date | string,
+): { from: Date; to: Date } {
+  return {
+    from: new Date(new Date(slotStart).getTime() - PRESENCE_BEFORE_START_MS),
+    to: new Date(new Date(slotEnd).getTime() + PRESENCE_AFTER_END_MS),
+  };
+}
+
+const timeOf = (v: Date | string | null | undefined): number | null => {
+  if (v === null || v === undefined) return null;
+  const t = new Date(v).getTime();
+  return Number.isNaN(t) ? null : t;
+};
+
+/**
+ * The intervals that overlap the session's presence window, with an early
+ * join moved up to the window's start (someone who joined early and stayed
+ * counts from then, not from when they first opened the link). Intervals that
+ * ended before the window or began after it are dropped.
+ */
+export function clipToSessionWindow<
+  T extends { joinedAt: Date | string | null; leftAt: Date | string | null },
+>(intervals: T[], window: { from: Date; to: Date }): T[] {
+  const from = window.from.getTime();
+  const to = window.to.getTime();
+  const out: T[] = [];
+  for (const i of intervals) {
+    const joined = timeOf(i.joinedAt);
+    const left = timeOf(i.leftAt);
+    if (joined === null && left === null) continue;
+    if (left !== null && left < from) continue;
+    if (joined !== null && joined > to) continue;
+    out.push(
+      joined !== null && joined < from ? { ...i, joinedAt: new Date(from) } : i,
+    );
+  }
+  return out;
+}
+
 export interface ParticipantAttendance {
   status: ParticipantAttendanceStatus;
   joinedAt: Date | null;
@@ -120,6 +170,8 @@ export interface BookingAttendanceContext {
   now: Date;
   /** Booking's scheduled slot start, used for lateByMinutes. */
   scheduledStart: Date | null;
+  /** Booking's scheduled slot end; with the start, limits counted presence to the session (clipToSessionWindow). */
+  scheduledEnd?: Date | null;
 }
 
 /**
@@ -185,19 +237,32 @@ const EMPTY = {
 };
 
 export function summarizeBookingAttendance(
-  intervals: AttendanceInterval[],
+  allIntervals: AttendanceInterval[],
   ctx: BookingAttendanceContext,
 ): {
   attendanceStatus: SessionAttendanceStatus;
   studentAttendance: ParticipantAttendance;
   mentorAttendance: ParticipantAttendance;
 } {
-  const ended = isMeetingEnded(intervals, ctx.meetingEndedAt);
+  const window =
+    ctx.scheduledStart && ctx.scheduledEnd
+      ? sessionPresenceWindow(ctx.scheduledStart, ctx.scheduledEnd)
+      : null;
+  const intervals = window
+    ? clipToSessionWindow(allIntervals, window)
+    : allIntervals;
+  // A run that ended before the session's window (someone opened the link
+  // early) doesn't end the session itself.
+  const meetingEndedAt =
+    window && ctx.meetingEndedAt && ctx.meetingEndedAt < window.from
+      ? null
+      : ctx.meetingEndedAt;
+  const ended = isMeetingEnded(intervals, meetingEndedAt);
 
   const forRole = (role: ParticipantRole): ParticipantAttendance => {
     const own = intervals.filter((i) => i.participantRole === role);
     if (own.length) {
-      const summary = summarizeRole(own, ended, ctx);
+      const summary = summarizeRole(own, ended, { ...ctx, meetingEndedAt });
       return {
         status: 'ATTENDED',
         ...summary,
@@ -218,7 +283,7 @@ export function summarizeBookingAttendance(
     // A meeting Zoom reports as ended had at least one participant. If none
     // was captured at all, participant data is missing (e.g. a session from
     // before tracking existed) — never report that as ABSENT.
-    if (!intervals.length) return { status: 'UNKNOWN', ...EMPTY };
+    if (!allIntervals.length) return { status: 'UNKNOWN', ...EMPTY };
     return { status: 'ABSENT', ...EMPTY, durationAttended: 0 };
   };
 

@@ -26,6 +26,10 @@ import { NotificationEmailService } from 'src/notification/email/email.service';
 import { MentorSlotService } from '../mentor-slot.service';
 import { ZoomService } from 'src/services/zoom/zoom.service';
 import { ADMIN_ZOOM_NAME_SUFFIX } from '../attendance/mentor-attendance.util';
+import {
+  clipToSessionWindow,
+  sessionPresenceWindow,
+} from '../attendance/mentor-session-attendance';
 import { MentorDashboardRange } from './dto/overview.dto';
 
 /** A session shows from this many minutes before it starts... */
@@ -961,15 +965,27 @@ export class AdminMentorSessionService {
     const phase: LivePhase =
       t < start ? 'starting_soon' : t < end ? 'in_progress' : 'ended';
 
-    const intervals: LiveInterval[] = Array.isArray(r.intervals)
-      ? r.intervals
-      : [];
+    // Only presence around the session counts: opening the emailed link days
+    // early isn't "joined" (and isn't "left" either).
+    const window = sessionPresenceWindow(r.slotStart, r.slotEnd);
+    const intervals: LiveInterval[] = clipToSessionWindow(
+      Array.isArray(r.intervals) ? r.intervals : [],
+      window,
+    );
+    const inWindow = (at: Date | string | null | undefined) => {
+      const ms = toTime(at);
+      return ms !== null &&
+        ms >= window.from.getTime() &&
+        ms <= window.to.getTime()
+        ? at
+        : null;
+    };
     const mentor = livePresence(
-      r.mentorJoinedAt,
+      inWindow(r.mentorJoinedAt),
       intervals.filter((i) => i.participantRole === 'MENTOR'),
     );
     const student = livePresence(
-      r.studentJoinedAt,
+      inWindow(r.studentJoinedAt),
       intervals.filter((i) => i.participantRole === 'STUDENT'),
     );
     const mentorJoined = mentor.joined;

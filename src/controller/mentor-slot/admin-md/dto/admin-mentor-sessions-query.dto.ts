@@ -162,6 +162,18 @@ export class AdminMentorSessionsQueryDto extends AdminMentorSessionsFilterDto {
   offset?: number = 0;
 }
 
+/** The course export: the listing filters, plus the file format. */
+export class AdminMentorSessionsExportDto extends AdminMentorSessionsFilterDto {
+  @ApiPropertyOptional({
+    enum: ['json', 'csv'],
+    description:
+      '`csv`: the CSV file itself, written by the server (same 28 columns as the organisation export, IST times). Default `json`.',
+  })
+  @IsOptional()
+  @IsIn(['json', 'csv'])
+  format?: 'json' | 'csv';
+}
+
 /** Query parameters for the Admin Mentor filter dropdown. */
 export class AdminMentorsQueryDto {
   @ApiProperty({

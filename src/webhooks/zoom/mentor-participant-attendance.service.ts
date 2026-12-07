@@ -15,13 +15,14 @@ import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../../db';
 import {
   users,
-  zuvyMentorSessionAttendance,
   zuvyMentorSessionAttendanceIntervals,
+  zuvyMentorSlotAvailability,
   zuvyMentorSlotBooking,
 } from '../../../drizzle/schema';
 import {
   getParticipantKey,
   resolveParticipantRole,
+  sessionPresenceWindow,
 } from '../../controller/mentor-slot/attendance/mentor-session-attendance';
 
 export const PARTICIPANT_JOINED_EVENT = 'meeting.participant_joined';
@@ -44,6 +45,12 @@ const studentUser = alias(users, 'student_user');
  * closed. A leave that arrives before its join (Zoom retries can reorder
  * deliveries) is stored with joined_at NULL and completed by the join.
  * Meetings that are not a mentor booking (e.g. class sessions) are ignored.
+ *
+ * One participant's events are handled one at a time (a transaction-scoped
+ * advisory lock on booking + participant): Zoom can deliver a join and its
+ * leave almost together, and two handlers doing "look up, then insert" at
+ * once would each miss the other's row and leave an unpaired interval that
+ * reads as "in the meeting" for ever.
  */
 @Injectable()
 export class MentorParticipantAttendanceService {
@@ -71,8 +78,17 @@ export class MentorParticipantAttendanceService {
         studentUserId: zuvyMentorSlotBooking.studentUserId,
         mentorEmail: mentorUser.email,
         studentEmail: studentUser.email,
+        slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
+        slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
       })
       .from(zuvyMentorSlotBooking)
+      .leftJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotAvailability.id,
+          zuvyMentorSlotBooking.slotAvailabilityId,
+        ),
+      )
       .leftJoin(
         mentorUser,
         eq(mentorUser.id, zuvyMentorSlotBooking.mentorUserId),
@@ -103,6 +119,40 @@ export class MentorParticipantAttendanceService {
       );
     }
 
+    if (
+      event !== PARTICIPANT_JOINED_EVENT &&
+      event !== PARTICIPANT_LEFT_EVENT
+    ) {
+      return 'IGNORED';
+    }
+
+    return db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`mentor-interval:${booking.id}:${participantKey}`}))`,
+      );
+      return this.applyParticipantEvent(
+        tx,
+        event,
+        participant,
+        booking,
+        role,
+        participantKey,
+      );
+    });
+  }
+
+  private async applyParticipantEvent(
+    tx: any,
+    event: string,
+    participant: any,
+    booking: {
+      id: number;
+      slotStart: Date | null;
+      slotEnd: Date | null;
+    },
+    role: string,
+    participantKey: string,
+  ): Promise<'PROCESSED' | 'IGNORED'> {
     const sameParticipant = and(
       eq(zuvyMentorSessionAttendanceIntervals.bookingId, booking.id),
       eq(
@@ -116,8 +166,11 @@ export class MentorParticipantAttendanceService {
       if (Number.isNaN(joinedAt.getTime())) return 'IGNORED';
 
       // Leave delivered first → complete that interval.
-      const [orphanLeave] = await db
-        .select({ id: zuvyMentorSessionAttendanceIntervals.id })
+      const [orphanLeave] = await tx
+        .select({
+          id: zuvyMentorSessionAttendanceIntervals.id,
+          leftAt: zuvyMentorSessionAttendanceIntervals.leftAt,
+        })
         .from(zuvyMentorSessionAttendanceIntervals)
         .where(
           and(
@@ -130,14 +183,21 @@ export class MentorParticipantAttendanceService {
         .limit(1);
 
       if (orphanLeave) {
-        await db
+        await tx
           .update(zuvyMentorSessionAttendanceIntervals)
           .set({ joinedAt } as IntervalInsert)
           .where(eq(zuvyMentorSessionAttendanceIntervals.id, orphanLeave.id));
+        await this.recordEarlyJoinThatStayed(
+          tx,
+          booking,
+          role,
+          joinedAt,
+          new Date(orphanLeave.leftAt),
+        );
         return 'PROCESSED';
       }
 
-      await db
+      await tx
         .insert(zuvyMentorSessionAttendanceIntervals)
         .values({
           bookingId: booking.id,
@@ -153,8 +213,11 @@ export class MentorParticipantAttendanceService {
       const leftAt = new Date(participant.leave_time);
       if (Number.isNaN(leftAt.getTime())) return 'IGNORED';
 
-      const [open] = await db
-        .select({ id: zuvyMentorSessionAttendanceIntervals.id })
+      const [open] = await tx
+        .select({
+          id: zuvyMentorSessionAttendanceIntervals.id,
+          joinedAt: zuvyMentorSessionAttendanceIntervals.joinedAt,
+        })
         .from(zuvyMentorSessionAttendanceIntervals)
         .where(
           and(
@@ -168,15 +231,22 @@ export class MentorParticipantAttendanceService {
         .limit(1);
 
       if (open) {
-        await db
+        await tx
           .update(zuvyMentorSessionAttendanceIntervals)
           .set({ leftAt } as IntervalInsert)
           .where(eq(zuvyMentorSessionAttendanceIntervals.id, open.id));
+        await this.recordEarlyJoinThatStayed(
+          tx,
+          booking,
+          role,
+          open.joinedAt ? new Date(open.joinedAt) : null,
+          leftAt,
+        );
         return 'PROCESSED';
       }
 
       // Duplicate delivery of a leave already recorded → nothing to do.
-      const [already] = await db
+      const [already] = await tx
         .select({ id: zuvyMentorSessionAttendanceIntervals.id })
         .from(zuvyMentorSessionAttendanceIntervals)
         .where(
@@ -188,7 +258,7 @@ export class MentorParticipantAttendanceService {
         .limit(1);
       if (already) return 'PROCESSED';
 
-      await db.insert(zuvyMentorSessionAttendanceIntervals).values({
+      await tx.insert(zuvyMentorSessionAttendanceIntervals).values({
         bookingId: booking.id,
         participantRole: role,
         zoomParticipantKey: participantKey,
@@ -199,5 +269,35 @@ export class MentorParticipantAttendanceService {
     }
 
     return 'IGNORED';
+  }
+
+  /**
+   * The booking's first-join time is only set for joins inside the session's
+   * window (MentorJoinService). Someone who opened the link early and stayed
+   * into the session sends no second join, so when they leave, their
+   * presence from the window's start is recorded as their first join.
+   */
+  private async recordEarlyJoinThatStayed(
+    tx: any,
+    booking: { id: number; slotStart: Date | null; slotEnd: Date | null },
+    role: string,
+    joinedAt: Date | null,
+    leftAt: Date,
+  ) {
+    if (role !== 'MENTOR' && role !== 'STUDENT') return;
+    if (!joinedAt || !booking.slotStart || !booking.slotEnd) return;
+    const { from } = sessionPresenceWindow(booking.slotStart, booking.slotEnd);
+    if (joinedAt >= from || leftAt < from) return;
+    const column =
+      role === 'MENTOR'
+        ? zuvyMentorSlotBooking.mentorJoinedAt
+        : zuvyMentorSlotBooking.studentJoinedAt;
+    await tx
+      .update(zuvyMentorSlotBooking)
+      .set({
+        [role === 'MENTOR' ? 'mentorJoinedAt' : 'studentJoinedAt']:
+          sql`COALESCE(${column}, ${from.toISOString()}::timestamptz)`,
+      } as any)
+      .where(eq(zuvyMentorSlotBooking.id, booking.id));
   }
 }

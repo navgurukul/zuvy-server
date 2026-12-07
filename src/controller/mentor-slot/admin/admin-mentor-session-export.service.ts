@@ -1,4 +1,10 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  EXPORT_COLUMNS,
+  istDate,
+  istDateTime,
+  istTime,
+} from './export-csv.util';
 import { and, eq, gte, ilike, inArray, lte, or, sql, SQL } from 'drizzle-orm';
 import { alias, PgSelect } from 'drizzle-orm/pg-core';
 
@@ -8,6 +14,7 @@ import {
   zuvyBatchEnrollments,
   zuvyBatches,
   zuvyBootcamps,
+  zuvyBootcampType,
   zuvyMentorSessionAttendance,
   zuvyMentorSessionRecordings,
   zuvyMentorSlotAvailability,
@@ -37,7 +44,6 @@ import {
 
 /** Longest date range one export may cover. */
 export const EXPORT_MAX_RANGE_DAYS = 366;
-const TZ = 'Asia/Kolkata';
 const IST_OFFSET = '+05:30';
 const DAY = 24 * 60 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -49,58 +55,8 @@ const OUTCOME_LABELS: Record<string, string> = {
   NOBODY_JOINED: 'Nobody joined',
 };
 
-/**
- * CSV header for the frontend: key in each session object -> column title.
- * Order as in the C3 design: the main columns, then "also included, to the
- * right".
- */
-export const EXPORT_COLUMNS = [
-  { key: 'bookingId', label: 'Booking ID' },
-  { key: 'course', label: 'Course' },
-  { key: 'batch', label: 'Batch' },
-  { key: 'mentorName', label: 'Mentor name' },
-  { key: 'mentorEmail', label: 'Mentor email' },
-  { key: 'studentName', label: 'Student name' },
-  { key: 'studentEmail', label: 'Student email' },
-  { key: 'creditsUsed', label: 'Credits used' },
-  { key: 'creditsLeft', label: 'Credits left' },
-  { key: 'sessionDate', label: 'Session date' },
-  { key: 'start', label: 'Start' },
-  { key: 'end', label: 'End' },
-  { key: 'status', label: 'Status' },
-  { key: 'joinStatus', label: 'Join status' },
-  { key: 'mentorJoinedAt', label: 'Mentor joined at' },
-  { key: 'studentJoinedAt', label: 'Student joined at' },
-  { key: 'mentorRating', label: 'Mentor rating' },
-  { key: 'studentRating', label: 'Student rating' },
-  { key: 'recordingUrl', label: 'Recording URL' },
-  { key: 'bookedAt', label: 'Booked at' },
-  { key: 'cancelledBy', label: 'Cancelled by' },
-  { key: 'cancellationAskedBy', label: 'Cancel requested by' },
-  { key: 'cancellationCategory', label: 'Cancel reason' },
-  { key: 'cancellationReason', label: 'Cancellation note' },
-  { key: 'recordingStatus', label: 'Recording status' },
-  { key: 'mentorNotes', label: 'Mentor notes' },
-  { key: 'areasToImprove', label: 'Areas to improve' },
-  { key: 'studentFeedback', label: 'Student feedback' },
-] as const;
-
-/** "2026-10-18" in IST. */
-const istDate = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: TZ });
-/** "18:05" in IST. */
-const istTime = (d: Date) =>
-  d.toLocaleTimeString('en-GB', {
-    timeZone: TZ,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-/** "2026-10-18 18:05" in IST, which Sheets reads as a date-time. */
-const istDateTime = (d: Date | string | null | undefined) => {
-  if (!d) return '';
-  const date = new Date(d);
-  return isNaN(date.getTime()) ? '' : `${istDate(date)} ${istTime(date)}`;
-};
+// The file's columns live with the CSV writer; re-exported for callers.
+export { EXPORT_COLUMNS };
 
 const slug = (s: string) =>
   s
@@ -315,7 +271,7 @@ export class AdminMentorSessionExportService {
     );
     const now = new Date();
 
-    const rows = await this.withJoins(
+    const rowsQuery = this.withJoins(
       db
         .select({
           bookingId: zuvyMentorSlotBooking.id,
@@ -354,6 +310,25 @@ export class AdminMentorSessionExportService {
       zuvyMentorSlotAvailability.slotStartDateTime,
       zuvyMentorSlotBooking.id,
     );
+    // `limit`: the Download page's preview (first rows + the real count), so
+    // it never loads every session; the file itself is format=csv.
+    const rows = await (query.limit !== undefined
+      ? rowsQuery.limit(query.limit)
+      : rowsQuery);
+    const count =
+      query.limit === undefined
+        ? rows.length
+        : Number(
+            (
+              await this.withJoins(
+                db
+                  .select({ n: sql<number>`COUNT(*)::int` })
+                  .from(zuvyMentorSlotBooking)
+                  .$dynamic(),
+                ctx,
+              )
+            )[0]?.n ?? 0,
+          );
 
     const outcomes = await this.outcomesFor(rows.map((r) => r.bookingId));
     const credits = await this.creditsFor(
@@ -431,7 +406,7 @@ export class AdminMentorSessionExportService {
     });
 
     return {
-      count: sessions.length,
+      count,
       fileName: ctx.fileName,
       filters: {
         orgId: query.orgId,
@@ -722,8 +697,16 @@ export class AdminMentorSessionExportService {
       const preset = getMentorDashboardRangeDates(
         query.range === 'all' ? undefined : query.range,
       );
+      // Only `from`: that one day. Only `to`: the 30 days up to it (as the
+      // DTO says). Neither: the range preset (default today, like the page).
       to = query.to ?? query.from ?? preset.to;
-      from = query.from ?? preset.from;
+      from =
+        query.from ??
+        (query.to
+          ? new Date(new Date(`${query.to}T00:00:00.000Z`).getTime() - 30 * DAY)
+              .toISOString()
+              .slice(0, 10)
+          : preset.from);
       rangeStart = new Date(`${from}T00:00:00.000${IST_OFFSET}`);
       rangeEnd = new Date(`${to}T23:59:59.999${IST_OFFSET}`);
       if (isNaN(rangeStart.getTime()) || isNaN(rangeEnd.getTime())) {
@@ -773,6 +756,9 @@ export class AdminMentorSessionExportService {
 
     const conditions: SQL[] = [
       eq(zuvyMentorSlotBooking.organizationId, query.orgId),
+      // Courses whose mentorship was turned off later are left out, as on the
+      // overview and Live now.
+      sql`${courseId} IN (SELECT ${zuvyBootcampType.bootcampId} FROM ${zuvyBootcampType} WHERE ${zuvyBootcampType.mentorshipEnabled} = true)`,
     ];
     if (rangeStart && rangeEnd) {
       conditions.push(

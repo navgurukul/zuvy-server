@@ -98,6 +98,7 @@ export class NotificationService {
           status: zuvyMentorSlotBooking.status,
           lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
           rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
+          rescheduleRequestedAt: zuvyMentorSlotBooking.rescheduleRequestedAt,
           referenceId: zuvyMentorSlotBooking.id,
         })
         .from(zuvyMentorSlotBooking)
@@ -147,7 +148,12 @@ export class NotificationService {
           : undefined;
       // An alert about something that is over (session started or done,
       // request answered) shows as read, so stale banners and counts go away.
-      const expired = isAlertExpired(notification.type, booking, now);
+      const expired = isAlertExpired(
+        notification.type,
+        booking,
+        now,
+        notification.createdAt,
+      );
 
       const mentorName = booking?.mentorName;
       const studentName = booking?.studentName;

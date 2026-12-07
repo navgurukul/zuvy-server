@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, Matches, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
 import { SESSIONS_LIST_RANGES, SessionsListRange } from './sessions-list.dto';
 
 /**
@@ -23,6 +23,9 @@ export const EXPORT_STATUS_FILTERS = [
 export type ExportStatusFilter = (typeof EXPORT_STATUS_FILTERS)[number];
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+export const EXPORT_FORMATS = ['json', 'csv'] as const;
+export type ExportFormat = (typeof EXPORT_FORMATS)[number];
 
 export class ExportSessionsQueryDto {
   @ApiProperty({
@@ -73,7 +76,7 @@ export class ExportSessionsQueryDto {
 
   @ApiPropertyOptional({
     description:
-      'First session day, YYYY-MM-DD in IST, inclusive. Default: 30 days before `to`.',
+      'First session day, YYYY-MM-DD in IST, inclusive. Default: 30 days before `to` when only `to` is sent; with neither, the `range` preset (default today). Ignored with `range=all`.',
     example: '2026-09-19',
   })
   @IsOptional()
@@ -82,10 +85,32 @@ export class ExportSessionsQueryDto {
 
   @ApiPropertyOptional({
     description:
-      'Last session day, YYYY-MM-DD in IST, inclusive. Default: today.',
+      'Last session day, YYYY-MM-DD in IST, inclusive. Default: `from` when only `from` is sent; with neither, the `range` preset (default today).',
     example: '2026-10-19',
   })
   @IsOptional()
   @Matches(DATE_ONLY, { message: 'to must be YYYY-MM-DD' })
   to?: string;
+
+  @ApiPropertyOptional({
+    enum: EXPORT_FORMATS,
+    description:
+      '`csv`: the file itself (text/csv, Content-Disposition with the file name), written by the server. Default `json` (columns + rows, for the preview).',
+  })
+  @IsOptional()
+  @IsIn(EXPORT_FORMATS)
+  format?: ExportFormat;
+
+  @ApiPropertyOptional({
+    description:
+      'JSON only: return just the first N rows (the preview); `count` is still the total.',
+    minimum: 1,
+    maximum: 100,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
 }
