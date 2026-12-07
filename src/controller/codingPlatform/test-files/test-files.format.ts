@@ -606,6 +606,37 @@ export function inlineValueProblem(test: {
   return problem ? `the expected output ${problem}` : null;
 }
 
+/**
+ * Stands in for the test case of a result whose inline test case was deleted
+ * since: the input and expected output it was judged with, in the shape of an
+ * inline test case. Pages that read `result.testCases.inputs` keep working
+ * (the frontend does so without a null check). `id` is null, and a result
+ * stored before inputs were kept gets no inputs and an empty expected output.
+ */
+export function judgedTestCase(result: {
+  stdIn?: string | null;
+  expectedOutput?: string | null;
+}) {
+  const stdIn = result.stdIn ?? null;
+  return {
+    id: null,
+    inputs:
+      stdIn === null
+        ? []
+        : [
+            {
+              parameterName: 'input',
+              parameterType: 'str',
+              parameterValue: stdIn,
+            },
+          ],
+    expectedOutput: {
+      parameterType: 'str',
+      parameterValue: result.expectedOutput ?? '',
+    },
+  };
+}
+
 function badValue(
   fileName: string,
   parameter: string,

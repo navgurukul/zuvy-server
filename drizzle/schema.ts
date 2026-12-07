@@ -1941,7 +1941,7 @@ export const zuvyCodingQuestionsRelation = relations(zuvyTestCases, ({ one, many
 export const zuvyTestCasesSubmission = main.table("zuvy_test_cases_submission", {
   id: serial("id").primaryKey().notNull(),
   // SET NULL, not CASCADE: deleting or replacing an inline test case must not
-  // delete the students' results for it (migration 0051).
+  // delete the students' results for it (migration 0059).
   testcastId: integer("testcast_id").references(() => zuvyTestCases.id, {
     onDelete: 'set null',
     onUpdate: 'cascade',

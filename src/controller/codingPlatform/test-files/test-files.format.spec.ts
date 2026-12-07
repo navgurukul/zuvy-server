@@ -9,6 +9,7 @@ import {
   inlineValueProblem,
   javaInput,
   javaOutput,
+  judgedTestCase,
   jsonTypeProblem,
   mergeNumericHints,
   naturalCompare,
@@ -646,6 +647,35 @@ describe('inlineValueProblem', () => {
     expect(inlineValueProblem({ inputs: [] })).toBe(
       'the expected output has the unsupported type null',
     );
+  });
+});
+
+describe('judgedTestCase', () => {
+  // What the pages of the current frontend read from a result's test case.
+  const readLikeTheFrontend = (testCases: any) => ({
+    inputs: testCases.inputs.map((input: any) => input.parameterValue),
+    expected: testCases.expectedOutput.parameterValue,
+    expectedType: testCases.expectedOutput.parameterType,
+  });
+
+  it('stands in for a deleted test case with what the result was judged with', () => {
+    const standIn = judgedTestCase({ stdIn: '5\n7', expectedOutput: '12' });
+    expect(standIn.id).toBeNull();
+    expect(readLikeTheFrontend(standIn)).toEqual({
+      inputs: ['5\n7'],
+      expected: '12',
+      expectedType: 'str',
+    });
+  });
+
+  it('is still readable for a result stored before inputs were kept', () => {
+    for (const old of [{}, { stdIn: null, expectedOutput: null }]) {
+      expect(readLikeTheFrontend(judgedTestCase(old))).toEqual({
+        inputs: [],
+        expected: '',
+        expectedType: 'str',
+      });
+    }
   });
 });
 
