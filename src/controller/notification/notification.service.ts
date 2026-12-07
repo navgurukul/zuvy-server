@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { db } from '../../db';
 import {
   users,
@@ -8,18 +8,29 @@ import {
 } from '../../../drizzle/schema';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { NotificationType } from './notification.types';
+import {
+  isAlertExpired,
+  rescheduleRequestListMessage,
+} from './notification-messages';
 
 @Injectable()
 export class NotificationService {
-  async createNotification(params: {
-    userId: bigint;
-    type: string;
-    title: string;
-    message: string;
-    referenceId?: number;
-    referenceType?: string;
-  }) {
-    await db.insert(zuvyNotifications).values({
+  /**
+   * `executor` is the caller's transaction when the alert must commit or roll
+   * back together with it (e.g. a booking); the global db otherwise.
+   */
+  async createNotification(
+    params: {
+      userId: bigint;
+      type: string;
+      title: string;
+      message: string;
+      referenceId?: number;
+      referenceType?: string;
+    },
+    executor: any = db,
+  ) {
+    await executor.insert(zuvyNotifications).values({
       userId: params.userId,
       type: params.type,
       title: params.title,
@@ -30,11 +41,25 @@ export class NotificationService {
     } as typeof zuvyNotifications.$inferInsert);
   }
 
-  async markAsRead(notificationId: number) {
-    await db
+  /**
+   * Marks one of the caller's own alerts as read. Someone else's alert, or
+   * one that doesn't exist, is a 404 (it used to mark any alert by id).
+   */
+  async markAsRead(notificationId: number, userId: bigint) {
+    const updated = await db
       .update(zuvyNotifications)
       .set({ isRead: true } as Partial<typeof zuvyNotifications.$inferInsert>)
-      .where(eq(zuvyNotifications.id, notificationId));
+      .where(
+        and(
+          eq(zuvyNotifications.id, notificationId),
+          eq(zuvyNotifications.userId, userId),
+        ),
+      )
+      .returning({ id: zuvyNotifications.id });
+    if (!updated.length) {
+      throw new NotFoundException('Notification not found.');
+    }
+    return { message: 'Notification marked as read.' };
   }
 
   async getUserNotifications(userId: bigint, organizationId?: number) {
@@ -70,6 +95,10 @@ export class NotificationService {
           studentUserId: zuvyMentorSlotBooking.studentUserId,
           slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
           slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
+          status: zuvyMentorSlotBooking.status,
+          lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
+          rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
+          rescheduleRequestedAt: zuvyMentorSlotBooking.rescheduleRequestedAt,
           referenceId: zuvyMentorSlotBooking.id,
         })
         .from(zuvyMentorSlotBooking)
@@ -111,8 +140,20 @@ export class NotificationService {
       });
     }
 
+    const now = new Date();
     const enrichedNotifications = notifications.map((notification) => {
-      const booking = bookingMap.get(notification.referenceId);
+      const booking =
+        notification.referenceType === 'booking'
+          ? bookingMap.get(notification.referenceId)
+          : undefined;
+      // An alert about something that is over (session started or done,
+      // request answered) shows as read, so stale banners and counts go away.
+      const expired = isAlertExpired(
+        notification.type,
+        booking,
+        now,
+        notification.createdAt,
+      );
 
       const mentorName = booking?.mentorName;
       const studentName = booking?.studentName;
@@ -159,9 +200,7 @@ export class NotificationService {
           break;
 
         case NotificationType.RESCHEDULE_REQUEST:
-          message = studentName
-            ? `${studentName} requested to reschedule this mentorship session.`
-            : message;
+          message = rescheduleRequestListMessage(message, studentName);
           break;
 
         case NotificationType.RESCHEDULE_ACCEPTED:
@@ -183,6 +222,8 @@ export class NotificationService {
 
       return {
         ...notification,
+        isRead: notification.isRead || expired,
+        expired,
         message,
         studentName,
         mentorName,
@@ -192,17 +233,10 @@ export class NotificationService {
       };
     });
 
-    const unreadResult = await db
-      .select({
-        unread: sql<number>`
-        COUNT(*) FILTER (WHERE ${zuvyNotifications.isRead} = false)
-      `,
-      })
-      .from(zuvyNotifications)
-      .where(and(...filters));
-
     return {
-      unreadCount: Number(unreadResult[0].unread),
+      // Every notification of the user is loaded above, so this is the same
+      // count as before, minus the expired alerts.
+      unreadCount: enrichedNotifications.filter((n) => !n.isRead).length,
       total: enrichedNotifications.length,
       data: enrichedNotifications,
     };

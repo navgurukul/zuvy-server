@@ -1,13 +1,13 @@
 # Big test cases: upload, storage and judging
 
-*Implemented on branch `feature/big-test-cases` (from `chore/development_server_new` at `e251e3a6`), 30 Nov 2026. Section 10 says what was built and how to deploy it.*
+_Implemented on branch `feature/big-test-cases` (from `chore/development_server_new` at `e251e3a6`), 30 Nov 2026. Section 10 says what was built and how to deploy it._
 
 ## Summary
 
-- **Upload:** the browser gzips each test file and sends it in its own request into an *upload session*. A final **commit** checks the whole set and publishes it as a new **version**. Small hand-typed tests keep using the current form.
+- **Upload:** the browser gzips each test file and sends it in its own request into an _upload session_. A final **commit** checks the whole set and publishes it as a new **version**. Small hand-typed tests keep using the current form.
 - **Storage:** files go to the private S3 bucket the app already uses, under `coding-tests/blobs/<sha256>.gz`. Postgres stores only metadata: names, sizes, hashes and short previews. A version is never edited, so a running submission keeps the tests it started with.
 - **Starting an upload:** the admin declares the parameter names and data types, the output data type and the number of tests. Each file is then checked against those types. A question no longer needs inline tests; its tests can all be uploaded.
-- **Students:** uploaded tests are hidden. Students see pass/fail, time and memory, never the files. *Run* and *Submit* both execute every test, so a student knows before submitting that a test fails.
+- **Students:** uploaded tests are hidden. Students see pass/fail, time and memory, never the files. _Run_ and _Submit_ both execute every test, so a student knows before submitting that a test fails.
 - **Judging:** tests are read through an in-memory cache keyed by content hash, so S3 is read once per file per server, not once per click. Judge0 batches are split by count (at most 20) and size (at most 8 MB). Polling asks only for status.
 - **Fix the judge first.** Today every Run and Submit sends all tests in one Judge0 batch, then downloads every test's input and expected output again on each 500 ms poll. A question with more than 20 tests can't be judged at all. This needs fixing even without the upload feature.
 - **Size ceiling:** storing and uploading 100 MB per question is easy; judging it is not, because every Submit re-sends all tests to Judge0. Default cap: 30 MB per question until Judge0 is self-hosted.
@@ -16,36 +16,36 @@
 
 The brief left four blanks. This design assumes:
 
-| Blank | Assumed |
-|---|---|
-| Growth | Up to 200 tests / 100 MB per question (the brief's example). The design handles it; the default cap is lower (see [Limits](#33-limits)). |
-| Frontend framework | Not sure → plain JavaScript examples, with notes for React. |
-| Storage | Not decided → S3, the bucket the app already uses. |
-| Reference prototype | None given → not used. |
+| Blank               | Assumed                                                                                                                                  |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Growth              | Up to 200 tests / 100 MB per question (the brief's example). The design handles it; the default cap is lower (see [Limits](#33-limits)). |
+| Frontend framework  | Not sure → plain JavaScript examples, with notes for React.                                                                              |
+| Storage             | Not decided → S3, the bucket the app already uses.                                                                                       |
+| Reference prototype | None given → not used.                                                                                                                   |
 
 ## 1. What the code does today
 
 ### 1.1 Stack
 
-| Area | Today |
-|---|---|
-| Server | NestJS 10 on Express 4, TypeScript, Node 20 (`node:20-alpine`), Docker on EC2 behind nginx (the nginx config isn't in this repo). The repo's compose files define one container per environment. Production may run more copies; nothing below depends on that. |
-| Database | PostgreSQL through Drizzle ORM 0.33 and node-postgres. The whole app shares **one `pg.Client`**, not a pool ([src/db/index.ts](../src/db/index.ts#L10)). |
-| Files | AWS S3 with `@aws-sdk/client-s3` v3. Private bucket `S3_BUCKET_NAME` in `ap-south-1`; downloads go through short-lived signed URLs ([content.service.ts](../src/controller/content/content.service.ts)). Multer handles the existing PDF and image uploads. |
-| Auth | JWT bearer tokens (`JwtMiddleware` plus the global `JwtAuthGuard`). Question writes need role `admin`, `instructor` or `ops` (`RolesGuard`). The global `OrgAuthorizationGuard` checks the `:orgId` in the URL, and **skips the check when the URL has none** ([org-authorization.guard.ts](../src/guards/org-authorization.guard.ts#L59)). |
-| Judge | Hosted Judge0 through RapidAPI (`RAPID_BASE_URL`, `RAPID_API_KEY`, `RAPID_HOST`), called with axios. |
-| Body parsing | [main.ts](../src/main.ts#L26-L33) registers `bodyParser.json({ limit: '10mb' })`, with a `verify` hook that copies every JSON body into `req.rawBody` (only the Zoom webhook uses it). Nest then skips its own JSON parser and adds its urlencoded parser (100 KB default). |
+| Area         | Today                                                                                                                                                                                                                                                                                                                                       |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Server       | NestJS 10 on Express 4, TypeScript, Node 20 (`node:20-alpine`), Docker on EC2 behind nginx (the nginx config isn't in this repo). The repo's compose files define one container per environment. Production may run more copies; nothing below depends on that.                                                                             |
+| Database     | PostgreSQL through Drizzle ORM 0.33 and node-postgres. The whole app shares **one `pg.Client`**, not a pool ([src/db/index.ts](../src/db/index.ts#L10)).                                                                                                                                                                                    |
+| Files        | AWS S3 with `@aws-sdk/client-s3` v3. Private bucket `S3_BUCKET_NAME` in `ap-south-1`; downloads go through short-lived signed URLs ([content.service.ts](../src/controller/content/content.service.ts)). Multer handles the existing PDF and image uploads.                                                                                 |
+| Auth         | JWT bearer tokens (`JwtMiddleware` plus the global `JwtAuthGuard`). Question writes need role `admin`, `instructor` or `ops` (`RolesGuard`). The global `OrgAuthorizationGuard` checks the `:orgId` in the URL, and **skips the check when the URL has none** ([org-authorization.guard.ts](../src/guards/org-authorization.guard.ts#L59)). |
+| Judge        | Hosted Judge0 through RapidAPI (`RAPID_BASE_URL`, `RAPID_API_KEY`, `RAPID_HOST`), called with axios.                                                                                                                                                                                                                                        |
+| Body parsing | [main.ts](../src/main.ts#L26-L33) registers `bodyParser.json({ limit: '10mb' })`, with a `verify` hook that copies every JSON body into `req.rawBody` (only the Zoom webhook uses it). Nest then skips its own JSON parser and adds its urlencoded parser (100 KB default).                                                                 |
 
 ### 1.2 How questions and tests are created and stored
 
-| Endpoint | Roles | What it does |
-|---|---|---|
-| `POST /codingPlatform/:orgId/create-question` | admin, instructor, ops | Question plus all tests in one JSON body (`CreateProblemDto`). |
-| `PUT /codingPlatform/:orgId/update-question/:id` | admin, instructor, ops | Question plus the **full** test list again (at least 2). Tests with an `id` are updated one by one, tests without one are inserted, and tests missing from the list are deleted. |
-| `POST /codingPlatform/add-test-case/:question_id` | admin, instructor, ops | Adds one test. No `orgId`, so no org check. |
-| `DELETE /codingPlatform/delete-testcase/:id` | admin, instructor, ops | Deletes one test (keeps at least 2). No org check. |
-| `GET /codingPlatform/:orgId/get-coding-question/:id` | any logged-in user | Question, every test and the generated starter code. Students use it. |
-| `GET /content/:orgId/allCodingQuestions` | admin list | A page of questions, each with every test. Without `limit`, every question. |
+| Endpoint                                             | Roles                  | What it does                                                                                                                                                                     |
+| ---------------------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /codingPlatform/:orgId/create-question`        | admin, instructor, ops | Question plus all tests in one JSON body (`CreateProblemDto`).                                                                                                                   |
+| `PUT /codingPlatform/:orgId/update-question/:id`     | admin, instructor, ops | Question plus the **full** test list again (at least 2). Tests with an `id` are updated one by one, tests without one are inserted, and tests missing from the list are deleted. |
+| `POST /codingPlatform/add-test-case/:question_id`    | admin, instructor, ops | Adds one test. No `orgId`, so no org check.                                                                                                                                      |
+| `DELETE /codingPlatform/delete-testcase/:id`         | admin, instructor, ops | Deletes one test (keeps at least 2). No org check.                                                                                                                               |
+| `GET /codingPlatform/:orgId/get-coding-question/:id` | any logged-in user     | Question, every test and the generated starter code. Students use it.                                                                                                            |
+| `GET /content/:orgId/allCodingQuestions`             | admin list             | A page of questions, each with every test. Without `limit`, every question.                                                                                                      |
 
 The chapter and assessment endpoints in `content.service.ts` also include every test of each coding question.
 
@@ -54,7 +54,11 @@ A test is **not text**. It is a list of typed parameter values, stored as JSONB 
 ```json
 {
   "inputs": [
-    { "parameterName": "studentInfo", "parameterType": "jsonType", "parameterValue": [{ "name": "prem", "age": 45 }] },
+    {
+      "parameterName": "studentInfo",
+      "parameterType": "jsonType",
+      "parameterValue": [{ "name": "prem", "age": 45 }]
+    },
     { "parameterName": "age", "parameterType": "int", "parameterValue": 45 }
   ],
   "expectedOutput": { "parameterType": "int", "parameterValue": 10 }
@@ -64,6 +68,7 @@ A test is **not text**. It is a list of typed parameter values, stored as JSONB 
 The first test (lowest id) also defines the question's function signature. `generateTemplates` builds the starter code for each language from that test's parameter names and types and from the output type. The C++ generator also scans every test's values to choose `int` or `double` for numeric arrays.
 
 Results go to two tables:
+
 - `zuvy_practice_code`: one row per Run or Submit.
 - `zuvy_test_cases_submission`: one row per test per Submit, with status, token, stdout, stderr, time and memory. Its `testcast_id` references `zuvy_test_cases(id)` **with `ON DELETE CASCADE`**.
 
@@ -78,46 +83,46 @@ The only size limit on tests is the 10 MB body limit.
    - The starter code reads exactly one line per parameter, and prints JSON compactly (`JSON.stringify` in JS, `json.dumps(..., separators=(",", ":"))` in Python).
 3. It sends **all tests in one** `POST /submissions/batch?base64_encoded=true`, with stdin and expected output base64-encoded. Judge0 does the comparison.
 4. It polls `GET /submissions/batch` every 500 ms, at most 30 times (15 s). Each poll asks for every test's `stdout`, `stderr` and `compile_output`, **and its `stdin` and `expected_output`**, not base64-encoded.
-5. *Run* saves the code in `zuvy_practice_code` and returns every test's result: stdin, expected output and stdout. *Submit* also inserts one `zuvy_test_cases_submission` row per test, with the full stdout and stderr, and returns the same data.
+5. _Run_ saves the code in `zuvy_practice_code` and returns every test's result: stdin, expected output and stdout. _Submit_ also inserts one `zuvy_test_cases_submission` row per test, with the full stdout and stderr, and returns the same data.
 
 ### 1.4 What breaks or gets slow with big tests
 
-| # | Where | What happens |
-|---|---|---|
-| 1 | Admin browser | 20 textareas of 30,000 lines each freeze the page (your 4.6 s measurement). The full text also sits in component state. |
-| 2 | Save request | Create and update send every test in one JSON body. Above 10 MB the server answers 413, and nginx may cut it off sooner: its default limit is 1 MB unless `client_max_body_size` is set (check). Any failure means sending everything again. |
-| 3 | Server memory | Each JSON body is held four times: the raw Buffer, the `rawBody` string copy, the parsed object and the validation pipe's transformed copy. |
-| 4 | Database | Every save rewrites every test (one `UPDATE` per test, full JSONB) in one transaction, on the app's **only** connection. Other users' queries wait behind it. Because Drizzle runs transactions on that same `pg.Client`, queries other requests send in the meantime run *inside* the save's transaction, and roll back with it if it fails. |
-| 5 | History | Tests left out of an update are deleted, and the cascade deletes students' per-test results for them. Tests edited in place change what old results point to. A Submit running during a save can fail while inserting results for a deleted test, after its `zuvy_practice_code` row was already written. |
-| 6 | Opening a question | `get-coding-question`, chapter and assessment responses carry every test in full: multi-MB responses. Students can also read every expected output; nothing is hidden today. |
-| 7 | Run/Submit | Every click reloads every test from Postgres over the single connection. |
-| 8 | One Judge0 batch | By default Judge0 accepts at most 20 submissions per batch (`MAX_SUBMISSION_BATCH_SIZE`; check the hosted value). So a question with more than 20 tests can't be judged. The ~10 MB request limit also applies to the **sum** of all tests: 20 × (210 KB input + 210 KB output) ≈ 11 MB, which is rejected today. |
-| 9 | Polling | Each poll downloads every test's stdin, expected output and stdout again: about 4 MB or more per poll for 20 inputs of 210 KB, and up to 30 polls per click. One test printing invalid UTF-8 makes Judge0 reject the whole poll, because it uses `base64_encoded=false`. |
-| 10 | Output size | Judge0 limits the files a program writes (`max_file_size`) to 1 MB by default, 4 MB at most, and stdout is written to a file. So a correct program printing more than 1 MB will most likely fail with a runtime error (SIGXFSZ). The code never sets `max_file_size`. Verify this with one test. |
-| 11 | Responses and storage | Run and Submit return stdin, expected output and stdout for every test. Submit stores the full stdout and stderr of every test. `getPracticeCode` and `testcases/submission/:id` return them again, together with every test's inputs. |
-| 12 | Admin list | `allCodingQuestions` returns every test of every question on the page. |
+| #   | Where                 | What happens                                                                                                                                                                                                                                                                                                                                  |
+| --- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Admin browser         | 20 textareas of 30,000 lines each freeze the page (your 4.6 s measurement). The full text also sits in component state.                                                                                                                                                                                                                       |
+| 2   | Save request          | Create and update send every test in one JSON body. Above 10 MB the server answers 413, and nginx may cut it off sooner: its default limit is 1 MB unless `client_max_body_size` is set (check). Any failure means sending everything again.                                                                                                  |
+| 3   | Server memory         | Each JSON body is held four times: the raw Buffer, the `rawBody` string copy, the parsed object and the validation pipe's transformed copy.                                                                                                                                                                                                   |
+| 4   | Database              | Every save rewrites every test (one `UPDATE` per test, full JSONB) in one transaction, on the app's **only** connection. Other users' queries wait behind it. Because Drizzle runs transactions on that same `pg.Client`, queries other requests send in the meantime run _inside_ the save's transaction, and roll back with it if it fails. |
+| 5   | History               | Tests left out of an update are deleted, and the cascade deletes students' per-test results for them. Tests edited in place change what old results point to. A Submit running during a save can fail while inserting results for a deleted test, after its `zuvy_practice_code` row was already written.                                     |
+| 6   | Opening a question    | `get-coding-question`, chapter and assessment responses carry every test in full: multi-MB responses. Students can also read every expected output; nothing is hidden today.                                                                                                                                                                  |
+| 7   | Run/Submit            | Every click reloads every test from Postgres over the single connection.                                                                                                                                                                                                                                                                      |
+| 8   | One Judge0 batch      | By default Judge0 accepts at most 20 submissions per batch (`MAX_SUBMISSION_BATCH_SIZE`; check the hosted value). So a question with more than 20 tests can't be judged. The ~10 MB request limit also applies to the **sum** of all tests: 20 × (210 KB input + 210 KB output) ≈ 11 MB, which is rejected today.                             |
+| 9   | Polling               | Each poll downloads every test's stdin, expected output and stdout again: about 4 MB or more per poll for 20 inputs of 210 KB, and up to 30 polls per click. One test printing invalid UTF-8 makes Judge0 reject the whole poll, because it uses `base64_encoded=false`.                                                                      |
+| 10  | Output size           | Judge0 limits the files a program writes (`max_file_size`) to 1 MB by default, 4 MB at most, and stdout is written to a file. So a correct program printing more than 1 MB will most likely fail with a runtime error (SIGXFSZ). The code never sets `max_file_size`. Verify this with one test.                                              |
+| 11  | Responses and storage | Run and Submit return stdin, expected output and stdout for every test. Submit stores the full stdout and stderr of every test. `getPracticeCode` and `testcases/submission/:id` return them again, together with every test's inputs.                                                                                                        |
+| 12  | Admin list            | `allCodingQuestions` returns every test of every question on the page.                                                                                                                                                                                                                                                                        |
 
 ### 1.5 Checking the numbers in the brief
 
-| Claim | Finding |
-|---|---|
-| 20 textareas froze the page for ~4.6 s; a file list took 10 ms | Not measured here (the frontend isn't in this repo), but expected. A textarea lays out every line it holds, and a controlled input copies the whole string on each change. A list of names has nothing big to render. |
-| One JSON body is slow and fragile | Confirmed in the code: rows 2–5 above. If a value is sent as a string, JSON escaping also adds 12–20% on synthetic files shaped like yours. |
-| Per-file gzip: 4.2 MB → 94 KB | Plausible, but it depends on the data. On synthetic files shaped like yours (30,000 lines, 230–370 KB), gzip gave 3.4× on random numbers and 10.6× on repeated objects; 45× means your data is very repetitive. Set limits on unzipped bytes, never on compressed ones. |
-| Base64 adds 33% | Confirmed: exactly 4/3, and both stdin and expected output are encoded. |
-| ~10 MB request limit → at most ~6 MB per test | The arithmetic holds for one request: 6 MB × 4/3 = 8 MB, plus the source code. But today all tests share **one** request, so the limit covers the whole question. And Judge0 caps program output at 1 MB by default. Per test: **input at most 5 MB, output at most 1 MB.** |
+| Claim                                                          | Finding                                                                                                                                                                                                                                                                     |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 20 textareas froze the page for ~4.6 s; a file list took 10 ms | Not measured here (the frontend isn't in this repo), but expected. A textarea lays out every line it holds, and a controlled input copies the whole string on each change. A list of names has nothing big to render.                                                       |
+| One JSON body is slow and fragile                              | Confirmed in the code: rows 2–5 above. If a value is sent as a string, JSON escaping also adds 12–20% on synthetic files shaped like yours.                                                                                                                                 |
+| Per-file gzip: 4.2 MB → 94 KB                                  | Plausible, but it depends on the data. On synthetic files shaped like yours (30,000 lines, 230–370 KB), gzip gave 3.4× on random numbers and 10.6× on repeated objects; 45× means your data is very repetitive. Set limits on unzipped bytes, never on compressed ones.     |
+| Base64 adds 33%                                                | Confirmed: exactly 4/3, and both stdin and expected output are encoded.                                                                                                                                                                                                     |
+| ~10 MB request limit → at most ~6 MB per test                  | The arithmetic holds for one request: 6 MB × 4/3 = 8 MB, plus the source code. But today all tests share **one** request, so the limit covers the whole question. And Judge0 caps program output at 1 MB by default. Per test: **input at most 5 MB, output at most 1 MB.** |
 
 One more fact: pretty-printed JSON never reaches Judge0 today. The judge compacts JSON-typed values, which made the synthetic files 38% smaller. Uploaded files must be compacted the same way, because the starter code reads one line per parameter.
 
 ## 2. Options
 
-| Option | Today's 4 MB | 100 MB | Retry | When errors show | Extra setup | Verdict |
-|---|---|---|---|---|---|---|
-| One JSON body | Barely (10 MB cap) | No | Resend all | After the whole body | None | Small tests only |
-| One multipart request | Yes | Memory and proxy limits | Resend all | After the whole upload | None | No |
-| **One request per file, gzipped, then commit** | Yes | Yes (a few MB compressed) | Per file | Per file, immediately | None | **Pick** |
-| Presigned direct-to-S3 uploads | Yes | Yes | Per file | Only after commit, because the server must download every file back to check it | Bucket CORS; a presigned PUT can't cap size (needs presigned POST); orphan cleanup | Not needed at this size |
-| One zip file | Yes | Memory | Resend all | After unzipping | Zip library; zip-bomb and path checks | Later, unzipped in the browser |
+| Option                                         | Today's 4 MB       | 100 MB                    | Retry      | When errors show                                                                | Extra setup                                                                        | Verdict                        |
+| ---------------------------------------------- | ------------------ | ------------------------- | ---------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------ |
+| One JSON body                                  | Barely (10 MB cap) | No                        | Resend all | After the whole body                                                            | None                                                                               | Small tests only               |
+| One multipart request                          | Yes                | Memory and proxy limits   | Resend all | After the whole upload                                                          | None                                                                               | No                             |
+| **One request per file, gzipped, then commit** | Yes                | Yes (a few MB compressed) | Per file   | Per file, immediately                                                           | None                                                                               | **Pick**                       |
+| Presigned direct-to-S3 uploads                 | Yes                | Yes                       | Per file   | Only after commit, because the server must download every file back to check it | Bucket CORS; a presigned PUT can't cap size (needs presigned POST); orphan cleanup | Not needed at this size        |
+| One zip file                                   | Yes                | Memory                    | Resend all | After unzipping                                                                 | Zip library; zip-bomb and path checks                                              | Later, unzipped in the browser |
 
 Why one request per file:
 
@@ -147,7 +152,7 @@ Why one request per file:
 ### 3.2 What a test file contains
 
 - A test is a pair of files, `<name>.in` and `<name>.out`. The name has 1–64 characters (`A–Z a–z 0–9 _ -`) and starts with a letter or digit. Tests run in natural order (`2` before `10`).
-- Every question is a function question with typed parameters. When an upload starts, the admin declares the **signature**: each parameter's name and data type, in order, and the output data type. If the question has inline tests, the declared signature must match them (409 `SIGNATURE_MISMATCH`). The server turns each file into exactly the text the judge sends (the *canonical form*), checking **every value against its declared type**:
+- Every question is a function question with typed parameters. When an upload starts, the admin declares the **signature**: each parameter's name and data type, in order, and the output data type. If the question has inline tests, the declared signature must match them (409 `SIGNATURE_MISMATCH`). The server turns each file into exactly the text the judge sends (the _canonical form_), checking **every value against its declared type**:
   - **One-line types:**
     - `int` (32-bit), `long` (64-bit), `short` and `byte`: integers within their range;
     - `float`, `double`: numbers;
@@ -174,31 +179,32 @@ Why one request per file:
 
 **Inline tests and uploaded tests live side by side:**
 
-- *Inline tests* (the JSONB rows) are optional. If a question has them, they are the examples students see, and the first one defines the starter code.
-- *Uploaded tests* (one versioned set per question) are hidden: students never receive their content. A question with no inline tests gets its starter code from the uploaded version's signature.
-- *Run* and *Submit* both execute every test, inline and uploaded.
+- _Inline tests_ (the JSONB rows) are optional. If a question has them, they are the examples students see, and the first one defines the starter code.
+- _Uploaded tests_ (one versioned set per question) are hidden: students never receive their content. A question with no inline tests gets its starter code from the uploaded version's signature.
+- _Run_ and _Submit_ both execute every test, inline and uploaded.
 - If a question has an uploaded set, changing its parameters must be refused (409) until a matching set is uploaded. Otherwise the files would no longer fit the starter code.
 
 ### 3.3 Limits
 
-| Limit | Value | Why | Error |
-|---|---|---|---|
-| File size after unzipping | 16 MB | Room for pretty-printed JSON that compacts to under 5 MB; bounds memory per request | 413 `FILE_TOO_LARGE` |
-| Request size at nginx (`client_max_body_size`) | 20 MB | Above the file limit, so uncompressed uploads still pass | 413 from nginx |
-| Canonical `.in` | 5 MB | 5 MB input + 1 MB output = 6 MB, which is 8 MB in base64 plus source: under the ~10 MB request limit | 422 `IN_TOO_LARGE` |
-| Canonical `.out` | 1 MB | Judge0's default output limit. Raise it to 4 MB only after checking `GET /config_info` and sending `max_file_size` | 422 `OUT_TOO_LARGE` |
-| Tests per version | 200 | Assumed growth | 422 `TOO_MANY_TESTS` |
-| Total canonical bytes per version | 30 MB (configurable up to 100 MB) | Every Submit re-sends all of it to Judge0 (see below) | 422 `TOTAL_TOO_LARGE` |
-| Tests per session | The declared `testCount` | Uploads beyond it are refused; the commit needs exactly that many | 422 `TOO_MANY_TESTS`, `TEST_COUNT_MISMATCH` |
-| Session lifetime | 24 h | | 409 `UPLOAD_CLOSED` |
-| Content encodings | `gzip`, `deflate`, none | What body-parser can unzip | 415 `UNSUPPORTED_ENCODING` |
+| Limit                                          | Value                             | Why                                                                                                                | Error                                       |
+| ---------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| File size after unzipping                      | 16 MB                             | Room for pretty-printed JSON that compacts to under 5 MB; bounds memory per request                                | 413 `FILE_TOO_LARGE`                        |
+| Request size at nginx (`client_max_body_size`) | 20 MB                             | Above the file limit, so uncompressed uploads still pass                                                           | 413 from nginx                              |
+| Canonical `.in`                                | 5 MB                              | 5 MB input + 1 MB output = 6 MB, which is 8 MB in base64 plus source: under the ~10 MB request limit               | 422 `IN_TOO_LARGE`                          |
+| Canonical `.out`                               | 1 MB                              | Judge0's default output limit. Raise it to 4 MB only after checking `GET /config_info` and sending `max_file_size` | 422 `OUT_TOO_LARGE`                         |
+| Tests per version                              | 200                               | Assumed growth                                                                                                     | 422 `TOO_MANY_TESTS`                        |
+| Total canonical bytes per version              | 30 MB (configurable up to 100 MB) | Every Submit re-sends all of it to Judge0 (see below)                                                              | 422 `TOTAL_TOO_LARGE`                       |
+| Tests per session                              | The declared `testCount`          | Uploads beyond it are refused; the commit needs exactly that many                                                  | 422 `TOO_MANY_TESTS`, `TEST_COUNT_MISMATCH` |
+| Session lifetime                               | 24 h                              |                                                                                                                    | 409 `UPLOAD_CLOSED`                         |
+| Content encodings                              | `gzip`, `deflate`, none           | What body-parser can unzip                                                                                         | 415 `UNSUPPORTED_ENCODING`                  |
 
 All of these should come from environment variables.
 
 **Why the total defaults to 30 MB.** At 100 MB per question, each Submit sends about 133 MB of base64 to the hosted Judge0 over the internet, in at least 17 batches. It also counts 200 submissions against the RapidAPI plan (check whether the plan bills per submission). For example, 100 students × 3 Submits ≈ 40 GB. Before going above ~30 MB, self-host Judge0 in the same AWS region. That also lets you raise its batch and output limits.
 
 **Gzip bombs, archives and file names.**
-- The upload route uses body-parser's raw parser. It counts *unzipped* bytes and stops reading at 16 MB, so a small gzip that expands hugely never fills memory. Encodings other than gzip and deflate get 415.
+
+- The upload route uses body-parser's raw parser. It counts _unzipped_ bytes and stops reading at 16 MB, so a small gzip that expands hugely never fills memory. Encodings other than gzip and deflate get 415.
 - nginx caps the compressed size.
 - The server never opens archives, so zip-slip and nested archives aren't a risk.
 - The file name comes from the URL and must match the pattern exactly; anything else gets 400. It is never used as a file path or S3 key; keys are content hashes.
@@ -220,6 +226,7 @@ consumer
 ### 3.4 Storage and versioning
 
 **S3.** The same private bucket (`S3_BUCKET_NAME`), with a new prefix: `coding-tests/blobs/<sha256 of the canonical content>.gz`, holding the gzipped canonical bytes.
+
 - Identical files are stored once.
 - An object never changes after it is written, so a cache can never serve stale data.
 - A new version that changes one test adds one object; the other files are shared.
@@ -271,6 +278,7 @@ ALTER TABLE zuvy_test_cases_submission
 - The commit re-checks every limit, so the per-file checks during upload don't need to be race-free.
 
 **Versioning rules:**
+
 - A commit inserts version N+1 and moves `active_test_set_id`, in one short transaction that locks the question row. Nothing is overwritten or deleted.
 - A Run or Submit reads `active_test_set_id` once, at the start, and uses that version to the end. A commit during judging doesn't affect it.
 - Results of uploaded tests store `test_set_id` and `test_name`, so history keeps pointing at the exact data that was judged.
@@ -282,6 +290,7 @@ ALTER TABLE zuvy_test_cases_submission
 - Keep every version: each is one small row, and the files are shared. Rolling back means pointing `active_test_set_id` at an older version (later).
 
 **Cleanup:**
+
 - A daily job deletes open sessions past `expires_at`. The app already uses `@nestjs/schedule`.
 - Files uploaded to sessions that were never committed stay in S3. They are small. A weekly job can later delete objects that are older than 7 days and referenced by no version and no open session. This can wait.
 
@@ -304,8 +313,9 @@ Submit → question row (+ inline tests, as today) → active_test_set_id
 - The real cost of a Run is sending the tests to Judge0, not reading them.
 
 **Judge0 calls.** These changes help inline tests too:
+
 - Pack submissions into batches of at most 20 (read `max_submission_batch_size` once from `GET /config_info`) and at most 8 MB of JSON. Send 2–3 batches at a time.
-- Stop sending batches once one comes back with *Compilation Error*: every test would fail the same way.
+- Stop sending batches once one comes back with _Compilation Error_: every test would fail the same way.
 - Poll with `fields=token,status_id,time,memory` only. When all are done, fetch `stdout,stderr,compile_output` (base64-encoded) only for failed inline tests. Never fetch `stdin` or `expected_output` back; we already have them.
 - Set `max_file_size` on submissions whose expected output is close to 1 MB, but only once the `.out` limit is raised.
 - Make the polling deadline grow with the number of batches, instead of a fixed 15 s.
@@ -318,8 +328,12 @@ function packBatches(subs, maxCount = 20, maxBytes = 8 * 1024 * 1024) {
   let current = [];
   let bytes = 0;
   for (const s of subs) {
-    const size = s.stdin.length + s.expected_output.length + s.source_code.length + 200;
-    if (current.length && (current.length === maxCount || bytes + size > maxBytes)) {
+    const size =
+      s.stdin.length + s.expected_output.length + s.source_code.length + 200;
+    if (
+      current.length &&
+      (current.length === maxCount || bytes + size > maxBytes)
+    ) {
       batches.push(current);
       current = [];
       bytes = 0;
@@ -344,6 +358,7 @@ function packBatches(subs, maxCount = 20, maxBytes = 8 * 1024 * 1024) {
 ## 4. API contract
 
 Every endpoint:
+
 - lives under `/codingPlatform/:orgId/questions/:questionId`;
 - needs `Authorization: Bearer <JWT>` and role `admin`, `instructor` or `ops`, like `create-question`;
 - is org-checked twice: the guard checks `:orgId` against the user, and the service checks that the question belongs to `:orgId`.
@@ -366,7 +381,10 @@ Retry rule for clients: retry network errors, 408, 429 and 5xx. Never retry any 
 
 ```json
 {
-  "inputs": [{ "name": "studentInfo", "type": "jsonType" }, { "name": "age", "type": "int" }],
+  "inputs": [
+    { "name": "studentInfo", "type": "jsonType" },
+    { "name": "age", "type": "int" }
+  ],
   "output": "int",
   "testCount": 20,
   "startFrom": "active",
@@ -393,19 +411,35 @@ Retry rule for clients: retry network errors, 408, 429 and 5xx. Never retry any 
     "uploadId": "2f6c1d9e-5b7a-4c1e-9a54-0d3f6e1b8c21",
     "baseVersion": 3,
     "expiresAt": "2026-12-01T10:00:00.000Z",
-    "signature": { "inputs": [{ "name": "studentInfo", "type": "jsonType" }, { "name": "age", "type": "int" }], "output": "int" },
+    "signature": {
+      "inputs": [
+        { "name": "studentInfo", "type": "jsonType" },
+        { "name": "age", "type": "int" }
+      ],
+      "output": "int"
+    },
     "testCount": 20,
     "limits": {
-      "maxRawFileBytes": 16777216, "maxInBytes": 5242880, "maxOutBytes": 1048576,
-      "maxTests": 200, "maxTotalBytes": 31457280,
+      "maxRawFileBytes": 16777216,
+      "maxInBytes": 5242880,
+      "maxOutBytes": 1048576,
+      "maxTests": 200,
+      "maxTotalBytes": 31457280,
       "fileNamePattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\.(in|out)$"
     },
-    "files": { "01.in": { "bytes": 131072, "sha256": "9b1f…", "preview": "[{\"name\":\"prem\",\"age\":45}…" } }
+    "files": {
+      "01.in": {
+        "bytes": 131072,
+        "sha256": "9b1f…",
+        "preview": "[{\"name\":\"prem\",\"age\":45}…"
+      }
+    }
   }
 }
 ```
 
 Errors:
+
 - 404 `QUESTION_NOT_FOUND`;
 - 409 `VERSION_CONFLICT` (with `details.currentVersion`);
 - 409 `SIGNATURE_MISMATCH` (differs from the inline tests);
@@ -417,10 +451,10 @@ Errors:
 
 `PUT /codingPlatform/:orgId/questions/:questionId/test-uploads/:uploadId/files/:fileName`
 
-| Header | Value |
-|---|---|
-| `Content-Type` | `application/octet-stream` |
-| `Content-Encoding` | `gzip` (or `deflate`); omit it for an uncompressed body |
+| Header             | Value                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `Content-Type`     | `application/octet-stream`                                                                                         |
+| `Content-Encoding` | `gzip` (or `deflate`); omit it for an uncompressed body                                                            |
 | `X-Content-SHA256` | Optional: hex SHA-256 of the original file, before compression. The server verifies it and stores it for resuming. |
 
 The body is the file's bytes, compressed. Uploading the same name again replaces the file.
@@ -430,9 +464,13 @@ The body is the file's bytes, compressed. Uploading the same name again replaces
 ```json
 {
   "data": {
-    "fileName": "07.in", "test": "07", "kind": "in",
-    "rawBytes": 215040, "bytes": 131072,
-    "sha256": "9b1f…", "rawSha256": "e3a0…",
+    "fileName": "07.in",
+    "test": "07",
+    "kind": "in",
+    "rawBytes": 215040,
+    "bytes": 131072,
+    "sha256": "9b1f…",
+    "rawSha256": "e3a0…",
     "preview": "[{\"id\":1,\"name\":\"user12\",\"score\":40},{\"id\":2,…",
     "warnings": ["CRLF_CONVERTED", "JSON_COMPACTED"],
     "replaced": false
@@ -447,6 +485,7 @@ The body is the file's bytes, compressed. Uploading the same name again replaces
 ### Read a session (for resuming)
 
 `GET …/test-uploads/:uploadId` → `200` with:
+
 - `uploadId`;
 - `status`: `open`, `committed` or `expired`;
 - `baseVersion` and `expiresAt`;
@@ -467,14 +506,18 @@ The body is the file's bytes, compressed. Uploading the same name again replaces
 ```json
 {
   "data": {
-    "version": 4, "testSetId": 812, "previousVersion": 3,
-    "testCount": 20, "totalBytes": 2621440,
+    "version": 4,
+    "testSetId": 812,
+    "previousVersion": 3,
+    "testCount": 20,
+    "totalBytes": 2621440,
     "tests": [{ "name": "01", "inBytes": 131072, "outBytes": 12 }]
   }
 }
 ```
 
 Errors:
+
 - 409 `VERSION_CONFLICT`, `SIGNATURE_CHANGED`, or `UPLOAD_CLOSED` (the session expired);
 - 422 `UNPAIRED_FILES` (with `details.missing`, e.g. `["07.out"]`);
 - 422 `DUPLICATE_NAME` (two names that differ only in case);
@@ -485,8 +528,23 @@ Errors:
 `GET /codingPlatform/:orgId/questions/:questionId/test-sets/active` → `200`, with `data: null` or:
 
 ```json
-{ "data": { "version": 4, "testSetId": 812, "createdAt": "…", "createdBy": 77, "testCount": 20, "totalBytes": 2621440,
-  "tests": [{ "name": "01", "in": { "bytes": 131072, "preview": "…" }, "out": { "bytes": 12, "preview": "42" } }] } }
+{
+  "data": {
+    "version": 4,
+    "testSetId": 812,
+    "createdAt": "…",
+    "createdBy": 77,
+    "testCount": 20,
+    "totalBytes": 2621440,
+    "tests": [
+      {
+        "name": "01",
+        "in": { "bytes": 131072, "preview": "…" },
+        "out": { "bytes": 12, "preview": "42" }
+      }
+    ]
+  }
+}
 ```
 
 Later: `GET …/test-sets/:version/files/:fileName/url` returns a signed S3 URL to download one file.
@@ -498,33 +556,34 @@ Later: `GET …/test-sets/:version/files/:fileName/url` returns a signed S3 URL 
 
 ### Error codes
 
-| `errorCode` | HTTP | When |
-|---|---|---|
-| `INVALID_FILE_NAME` | 400 | The name doesn't match the pattern |
-| `BAD_COMPRESSION` | 400 | The body isn't valid gzip or deflate |
-| `CHECKSUM_MISMATCH` | 400 | `X-Content-SHA256` doesn't match the unzipped bytes |
-| `QUESTION_NOT_FOUND`, `UPLOAD_NOT_FOUND`, `FILE_NOT_FOUND` | 404 | |
-| `VERSION_CONFLICT` | 409 | Someone committed after `baseVersion` |
-| `SIGNATURE_CHANGED` | 409 | The question's parameters changed after the session started |
-| `UPLOAD_CLOSED` | 409 | The session was committed or has expired |
-| `FILE_TOO_LARGE` | 413 | More than 16 MB after unzipping |
-| `UNSUPPORTED_ENCODING` | 415 | A `Content-Encoding` other than gzip or deflate |
-| `UNSUPPORTED_MEDIA_TYPE` | 415 | `Content-Type` isn't `application/octet-stream` |
-| `NOT_UTF8` | 422 | Not valid UTF-8 |
-| `INVALID_JSON` | 422 | A JSON value doesn't parse (`details.line`, `details.column`) |
-| `WRONG_VALUE_COUNT` | 422 | The `.in` file has fewer or more values than the question has parameters |
-| `BAD_VALUE` | 422 | For example, an `int` parameter that isn't an integer (`details.parameter`, `details.line`) |
-| `IN_TOO_LARGE`, `OUT_TOO_LARGE` | 422 | Canonical size above 5 MB or 1 MB |
-| `TOO_MANY_TESTS`, `TOTAL_TOO_LARGE` | 422 | More tests than `testCount` (or 200), or more bytes than allowed |
-| `UNPAIRED_FILES`, `DUPLICATE_NAME`, `NO_TESTS` | 422 | Commit checks |
-| `TEST_COUNT_MISMATCH` | 422 | At commit: the number of tests differs from `testCount` (`details.expected`, `details.found`) |
-| `INVALID_SIGNATURE` | 422 | The declared parameters are invalid: names, duplicates, unsupported types (`details.problems`) |
-| `INVALID_TEST_COUNT` | 422 | `testCount` is not a whole number from 1 to 200 |
-| `SIGNATURE_MISMATCH` | 409 | The declared parameters differ from the question's inline tests (`details.expected`) |
+| `errorCode`                                                | HTTP | When                                                                                           |
+| ---------------------------------------------------------- | ---- | ---------------------------------------------------------------------------------------------- |
+| `INVALID_FILE_NAME`                                        | 400  | The name doesn't match the pattern                                                             |
+| `BAD_COMPRESSION`                                          | 400  | The body isn't valid gzip or deflate                                                           |
+| `CHECKSUM_MISMATCH`                                        | 400  | `X-Content-SHA256` doesn't match the unzipped bytes                                            |
+| `QUESTION_NOT_FOUND`, `UPLOAD_NOT_FOUND`, `FILE_NOT_FOUND` | 404  |                                                                                                |
+| `VERSION_CONFLICT`                                         | 409  | Someone committed after `baseVersion`                                                          |
+| `SIGNATURE_CHANGED`                                        | 409  | The question's parameters changed after the session started                                    |
+| `UPLOAD_CLOSED`                                            | 409  | The session was committed or has expired                                                       |
+| `FILE_TOO_LARGE`                                           | 413  | More than 16 MB after unzipping                                                                |
+| `UNSUPPORTED_ENCODING`                                     | 415  | A `Content-Encoding` other than gzip or deflate                                                |
+| `UNSUPPORTED_MEDIA_TYPE`                                   | 415  | `Content-Type` isn't `application/octet-stream`                                                |
+| `NOT_UTF8`                                                 | 422  | Not valid UTF-8                                                                                |
+| `INVALID_JSON`                                             | 422  | A JSON value doesn't parse (`details.line`, `details.column`)                                  |
+| `WRONG_VALUE_COUNT`                                        | 422  | The `.in` file has fewer or more values than the question has parameters                       |
+| `BAD_VALUE`                                                | 422  | For example, an `int` parameter that isn't an integer (`details.parameter`, `details.line`)    |
+| `IN_TOO_LARGE`, `OUT_TOO_LARGE`                            | 422  | Canonical size above 5 MB or 1 MB                                                              |
+| `TOO_MANY_TESTS`, `TOTAL_TOO_LARGE`                        | 422  | More tests than `testCount` (or 200), or more bytes than allowed                               |
+| `UNPAIRED_FILES`, `DUPLICATE_NAME`, `NO_TESTS`             | 422  | Commit checks                                                                                  |
+| `TEST_COUNT_MISMATCH`                                      | 422  | At commit: the number of tests differs from `testCount` (`details.expected`, `details.found`)  |
+| `INVALID_SIGNATURE`                                        | 422  | The declared parameters are invalid: names, duplicates, unsupported types (`details.problems`) |
+| `INVALID_TEST_COUNT`                                       | 422  | `testCount` is not a whole number from 1 to 200                                                |
+| `SIGNATURE_MISMATCH`                                       | 409  | The declared parameters differ from the question's inline tests (`details.expected`)           |
 
 ## 5. Validation: during upload vs at commit
 
 **During upload** (one file, bytes in hand):
+
 1. The name matches the pattern.
 2. The encoding is gzip, deflate or none, and the unzipped size is at most 16 MB.
 3. `X-Content-SHA256` matches, if it was sent.
@@ -537,6 +596,7 @@ Later: `GET …/test-sets/:version/files/:fileName/url` returns a signed S3 URL 
 10. Store the object (an idempotent PUT to its hash key), then record the entry.
 
 **At commit** (metadata only; no file is read again):
+
 1. The session is open and not expired.
 2. `baseVersion` equals the current version.
 3. If the question has inline tests, they still match the session's signature.
@@ -606,26 +666,45 @@ export function pairTestFiles(fileList) {
     }
     const match = NAME_RE.exec(file.name);
     if (!match) {
-      errors.push({ fileName: file.name, message: 'Use names like 01.in / 01.out (letters, digits, _ or -)' });
+      errors.push({
+        fileName: file.name,
+        message: 'Use names like 01.in / 01.out (letters, digits, _ or -)',
+      });
       continue;
     }
     const [, name, kind] = match;
     const test = byName.get(name) ?? { name, in: null, out: null };
     if (test[kind]) {
-      errors.push({ fileName: file.name, message: `Test ${name} has two .${kind} files` });
+      errors.push({
+        fileName: file.name,
+        message: `Test ${name} has two .${kind} files`,
+      });
       continue;
     }
     test[kind] = file;
     byName.set(name, test);
   }
   const tests = [...byName.values()].sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { numeric: true }));
+    a.name.localeCompare(b.name, undefined, { numeric: true }),
+  );
   const byLowerName = new Map(); // the server rejects names that differ only in case
   for (const t of tests) {
-    if (!t.in) errors.push({ fileName: `${t.name}.out`, message: `${t.name}.in is missing` });
-    if (!t.out) errors.push({ fileName: `${t.name}.in`, message: `${t.name}.out is missing` });
+    if (!t.in)
+      errors.push({
+        fileName: `${t.name}.out`,
+        message: `${t.name}.in is missing`,
+      });
+    if (!t.out)
+      errors.push({
+        fileName: `${t.name}.in`,
+        message: `${t.name}.out is missing`,
+      });
     const other = byLowerName.get(t.name.toLowerCase());
-    if (other) errors.push({ fileName: t.name, message: `Test names ${other} and ${t.name} differ only in case` });
+    if (other)
+      errors.push({
+        fileName: t.name,
+        message: `Test names ${other} and ${t.name} differ only in case`,
+      });
     else byLowerName.set(t.name.toLowerCase(), t.name);
   }
   return { tests, errors, ignored };
@@ -633,20 +712,22 @@ export function pairTestFiles(fileList) {
 
 /** One row per test: name, .in size, .out size, preview button. */
 export function renderTests(tbody, tests, onPreview) {
-  tbody.replaceChildren(...tests.map((test) => {
-    const row = document.createElement('tr');
-    const nameCell = document.createElement('td');
-    nameCell.textContent = test.name; // file names are user input: never innerHTML
-    row.append(nameCell, fileCell(test.in), fileCell(test.out));
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = 'Preview';
-    button.addEventListener('click', () => onPreview(test));
-    const actions = document.createElement('td');
-    actions.append(button);
-    row.append(actions);
-    return row;
-  }));
+  tbody.replaceChildren(
+    ...tests.map((test) => {
+      const row = document.createElement('tr');
+      const nameCell = document.createElement('td');
+      nameCell.textContent = test.name; // file names are user input: never innerHTML
+      row.append(nameCell, fileCell(test.in), fileCell(test.out));
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Preview';
+      button.addEventListener('click', () => onPreview(test));
+      const actions = document.createElement('td');
+      actions.append(button);
+      row.append(actions);
+      return row;
+    }),
+  );
 }
 
 function fileCell(file) {
@@ -659,18 +740,27 @@ function fileCell(file) {
 
 /** Show an upload state in the file's cell. */
 export function showFileState(tbody, fileName, state) {
-  const cell = [...tbody.querySelectorAll('td[data-file]')].find((c) => c.dataset.file === fileName);
+  const cell = [...tbody.querySelectorAll('td[data-file]')].find(
+    (c) => c.dataset.file === fileName,
+  );
   if (!cell) return;
-  const label = state.status === 'uploading' ? `${Math.round((state.progress ?? 0) * 100)}%`
-    : state.status === 'done' ? (state.warnings?.length ? `✓ ${state.warnings.join(', ')}` : '✓')
-    : `✗ ${state.message}`;
+  const label =
+    state.status === 'uploading'
+      ? `${Math.round((state.progress ?? 0) * 100)}%`
+      : state.status === 'done'
+        ? state.warnings?.length
+          ? `✓ ${state.warnings.join(', ')}`
+          : '✓'
+        : `✗ ${state.message}`;
   cell.textContent = `${cell.dataset.size} · ${label}`;
 }
 
 /** First 2 KB of a file, for a <pre>. Never reads the whole file. */
 export async function previewFile(file, maxBytes = 2048) {
   const head = await file.slice(0, maxBytes).text();
-  return file.size > maxBytes ? `${head}\n… (${formatSize(file.size)} in total)` : head;
+  return file.size > maxBytes
+    ? `${head}\n… (${formatSize(file.size)} in total)`
+    : head;
 }
 
 export function formatSize(bytes) {
@@ -687,42 +777,103 @@ export function formatSize(bytes) {
  * Returns { version } on success, or { root, uploadId, failed } when some files
  * failed (call uploadFiles with just those, then commitUpload).
  */
-export async function uploadAndCommit({ apiBase, token, orgId, questionId, tests, signature, baseVersion = null, onFile = () => {}, signal }) {
+export async function uploadAndCommit({
+  apiBase,
+  token,
+  orgId,
+  questionId,
+  tests,
+  signature,
+  baseVersion = null,
+  onFile = () => {},
+  signal,
+}) {
   const root = `${apiBase}/codingPlatform/${orgId}/questions/${questionId}/test-uploads`;
-  const session = await api('POST', root, token, {
-    inputs: signature.inputs,
-    output: signature.output,
-    testCount: tests.length,
-    startFrom: 'empty',
-    baseVersion,
-  }, signal);
+  const session = await api(
+    'POST',
+    root,
+    token,
+    {
+      inputs: signature.inputs,
+      output: signature.output,
+      testCount: tests.length,
+      startFrom: 'empty',
+      baseVersion,
+    },
+    signal,
+  );
   const files = tests.flatMap((t) => [t.in, t.out]);
-  const failed = await uploadFiles({ root, uploadId: session.uploadId, token, files, onFile, signal });
+  const failed = await uploadFiles({
+    root,
+    uploadId: session.uploadId,
+    token,
+    files,
+    onFile,
+    signal,
+  });
   if (failed.length) return { root, uploadId: session.uploadId, failed };
-  const version = await commitUpload({ root, uploadId: session.uploadId, token, baseVersion, signal });
+  const version = await commitUpload({
+    root,
+    uploadId: session.uploadId,
+    token,
+    baseVersion,
+    signal,
+  });
   return { version };
 }
 
 /** Upload files, 4 at a time. Returns the names of the files that failed. */
-export async function uploadFiles({ root, uploadId, token, files, onFile = () => {}, signal }) {
+export async function uploadFiles({
+  root,
+  uploadId,
+  token,
+  files,
+  onFile = () => {},
+  signal,
+}) {
   const failed = [];
   await pool(files, PARALLEL, async (file) => {
     onFile(file.name, { status: 'uploading', progress: 0 });
     try {
       const url = `${root}/${uploadId}/files/${encodeURIComponent(file.name)}`;
-      const meta = await uploadOne(url, token, file,
-        (progress) => onFile(file.name, { status: 'uploading', progress }), signal);
-      onFile(file.name, { status: 'done', progress: 1, warnings: meta?.warnings });
+      const meta = await uploadOne(
+        url,
+        token,
+        file,
+        (progress) => onFile(file.name, { status: 'uploading', progress }),
+        signal,
+      );
+      onFile(file.name, {
+        status: 'done',
+        progress: 1,
+        warnings: meta?.warnings,
+      });
     } catch (err) {
       failed.push(file.name);
-      onFile(file.name, { status: 'error', message: err.message, errorCode: err.errorCode });
+      onFile(file.name, {
+        status: 'error',
+        message: err.message,
+        errorCode: err.errorCode,
+      });
     }
   });
   return failed;
 }
 
-export function commitUpload({ root, uploadId, token, baseVersion = null, signal }) {
-  return api('POST', `${root}/${uploadId}/commit`, token, { baseVersion }, signal);
+export function commitUpload({
+  root,
+  uploadId,
+  token,
+  baseVersion = null,
+  signal,
+}) {
+  return api(
+    'POST',
+    `${root}/${uploadId}/commit`,
+    token,
+    { baseVersion },
+    signal,
+  );
 }
 
 /** After a reload: which files still need uploading into an open session. */
@@ -732,7 +883,8 @@ export async function filesStillNeeded({ root, uploadId, token, files }) {
   const needed = [];
   for (const file of files) {
     const onServer = session.files[file.name];
-    if (!onServer || onServer.rawSha256 !== (await sha256Hex(file))) needed.push(file);
+    if (!onServer || onServer.rawSha256 !== (await sha256Hex(file)))
+      needed.push(file);
   }
   return needed;
 }
@@ -744,7 +896,11 @@ async function uploadOne(url, token, file, onProgress, signal) {
     try {
       return await put(url, token, body, encoding, sha256, onProgress, signal);
     } catch (err) {
-      const retryable = err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500;
+      const retryable =
+        err.status === 0 ||
+        err.status === 408 ||
+        err.status === 429 ||
+        err.status >= 500;
       if (!retryable || attempt === MAX_TRIES || signal?.aborted) throw err;
       await sleep(Math.min(8000, 500 * 2 ** attempt) * (0.5 + Math.random()));
     }
@@ -752,14 +908,20 @@ async function uploadOne(url, token, file, onProgress, signal) {
 }
 
 async function gzip(file) {
-  if (typeof CompressionStream === 'undefined') return { body: file, encoding: null };
+  if (typeof CompressionStream === 'undefined')
+    return { body: file, encoding: null };
   const stream = file.stream().pipeThrough(new CompressionStream('gzip'));
   return { body: await new Response(stream).blob(), encoding: 'gzip' };
 }
 
 async function sha256Hex(file) {
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    await file.arrayBuffer(),
+  );
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('');
 }
 
 // XMLHttpRequest, because fetch can't report upload progress.
@@ -774,10 +936,13 @@ function put(url, token, body, encoding, sha256, onProgress, signal) {
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     if (encoding) xhr.setRequestHeader('Content-Encoding', encoding);
     xhr.setRequestHeader('X-Content-SHA256', sha256);
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300
-      ? resolve(xhr.response?.data)
-      : reject(httpError(xhr.status, xhr.response)));
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () =>
+      xhr.status >= 200 && xhr.status < 300
+        ? resolve(xhr.response?.data)
+        : reject(httpError(xhr.status, xhr.response));
     xhr.onerror = () => reject(httpError(0, null));
     xhr.ontimeout = () => reject(httpError(0, null));
     xhr.onabort = () => reject(httpError(0, { message: 'Cancelled' }));
@@ -790,7 +955,10 @@ async function api(method, url, token, body, signal) {
   const response = await fetch(url, {
     method,
     signal,
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = await response.json().catch(() => null);
@@ -799,7 +967,9 @@ async function api(method, url, token, body, signal) {
 }
 
 function httpError(status, json) {
-  const err = new Error(json?.message || (status ? `HTTP ${status}` : 'Network error'));
+  const err = new Error(
+    json?.message || (status ? `HTTP ${status}` : 'Network error'),
+  );
   err.status = status;
   err.errorCode = json?.errorCode;
   err.details = json?.details;
@@ -808,7 +978,9 @@ function httpError(status, json) {
 
 async function pool(items, limit, worker) {
   let next = 0;
-  const run = async () => { while (next < items.length) await worker(items[next++]); };
+  const run = async () => {
+    while (next < items.length) await worker(items[next++]);
+  };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
 }
 
@@ -818,15 +990,23 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 Wiring it to a page:
 
 ```html
-<input id="pick-files" type="file" multiple accept=".in,.out">
-<input id="pick-folder" type="file" webkitdirectory>
+<input id="pick-files" type="file" multiple accept=".in,.out" />
+<input id="pick-folder" type="file" webkitdirectory />
 <ul id="problems"></ul>
-<table><tbody id="tests"></tbody></table>
+<table>
+  <tbody id="tests"></tbody>
+</table>
 <pre id="preview" style="max-height: 300px; overflow: auto"></pre>
 <button id="upload" disabled>Upload tests</button>
 
 <script type="module">
-  import { pairTestFiles, renderTests, previewFile, showFileState, uploadAndCommit } from './test-upload.js';
+  import {
+    pairTestFiles,
+    renderTests,
+    previewFile,
+    showFileState,
+    uploadAndCommit,
+  } from './test-upload.js';
 
   const tbody = document.querySelector('#tests');
   let picked = { tests: [], errors: [], ignored: [] };
@@ -834,21 +1014,34 @@ Wiring it to a page:
   function onPick(event) {
     picked = pairTestFiles(event.target.files);
     renderTests(tbody, picked.tests, async (test) => {
-      document.querySelector('#preview').textContent = await previewFile(test.in);
+      document.querySelector('#preview').textContent = await previewFile(
+        test.in,
+      );
     });
-    document.querySelector('#problems').replaceChildren(...picked.errors.map((e) =>
-      Object.assign(document.createElement('li'), { textContent: `${e.fileName}: ${e.message}` })));
-    document.querySelector('#upload').disabled = picked.errors.length > 0 || picked.tests.length === 0;
+    document
+      .querySelector('#problems')
+      .replaceChildren(
+        ...picked.errors.map((e) =>
+          Object.assign(document.createElement('li'), {
+            textContent: `${e.fileName}: ${e.message}`,
+          }),
+        ),
+      );
+    document.querySelector('#upload').disabled =
+      picked.errors.length > 0 || picked.tests.length === 0;
   }
   document.querySelector('#pick-files').addEventListener('change', onPick);
   document.querySelector('#pick-folder').addEventListener('change', onPick);
 
   document.querySelector('#upload').addEventListener('click', async () => {
     const result = await uploadAndCommit({
-      apiBase: API_BASE_URL, token: getToken(), orgId, questionId, // from your app
+      apiBase: API_BASE_URL,
+      token: getToken(),
+      orgId,
+      questionId, // from your app
       tests: picked.tests,
-      signature: chosenSignature,                                  // the types the admin picked
-      baseVersion: currentVersion,                                 // from GET …/test-sets/active
+      signature: chosenSignature, // the types the admin picked
+      baseVersion: currentVersion, // from GET …/test-sets/active
       onFile: (fileName, state) => showFileState(tbody, fileName, state),
     });
     // result.version: show "Version 4 saved". result.failed: offer "Retry failed files".
@@ -860,13 +1053,19 @@ Wiring it to a page:
 
 ```js
 // Files stay out of state; state holds only what the table shows.
-const filesRef = useRef(new Map());     // test name -> { name, in: File, out: File }
-const [rows, setRows] = useState([]);   // [{ name, inSize, outSize, inState, outState }]
+const filesRef = useRef(new Map()); // test name -> { name, in: File, out: File }
+const [rows, setRows] = useState([]); // [{ name, inSize, outSize, inState, outState }]
 
 function onPick(event) {
   const { tests, errors } = pairTestFiles(event.target.files);
   filesRef.current = new Map(tests.map((t) => [t.name, t]));
-  setRows(tests.map((t) => ({ name: t.name, inSize: t.in?.size, outSize: t.out?.size })));
+  setRows(
+    tests.map((t) => ({
+      name: t.name,
+      inSize: t.in?.size,
+      outSize: t.out?.size,
+    })),
+  );
   setErrors(errors);
 }
 ```
@@ -879,21 +1078,16 @@ function onPick(event) {
 Phases 0 and 1 below are built (section 10). One difference from item 4: inline (visible) results keep their input and expected output, cut to 8 KB, so the current result screens still work. Only uploaded tests return no data.
 
 **Phase 0: fix the judge (no schema change; helps today's questions):**
+
 1. Batches by count and size.
 2. Poll status fields only.
 3. Fetch outputs only for failed inline tests.
 4. Cut returned and stored stdout/stderr to 8 KB, and stop returning stdin and expected output.
 
-**Phase 1: uploaded tests:**
-5. Migration: two tables, three columns.
-6. S3 store for test files (content-hash keys, gzipped).
-7. Upload-session endpoints, with the raw parser and per-file cleaning.
-8. Commit endpoint, with versions.
-9. The judge reads the active version through the cache; per-test results carry `test_set_id` and `test_name`.
-10. Hide uploaded tests from student responses, and add the admin endpoint for the active version.
-11. Daily cleanup of expired sessions.
+**Phase 1: uploaded tests:** 5. Migration: two tables, three columns. 6. S3 store for test files (content-hash keys, gzipped). 7. Upload-session endpoints, with the raw parser and per-file cleaning. 8. Commit endpoint, with versions. 9. The judge reads the active version through the cache; per-test results carry `test_set_id` and `test_name`. 10. Hide uploaded tests from student responses, and add the admin endpoint for the active version. 11. Daily cleanup of expired sessions.
 
 **Can wait:**
+
 - Presigned uploads and zip input.
 - Resume in the UI (the API already supports it).
 - A disk cache.
@@ -907,6 +1101,7 @@ Phases 0 and 1 below are built (section 10). One difference from item 4: inline 
 ## 8. Other issues found along the way
 
 These aren't part of this change, but are worth fixing:
+
 - `add-test-case/:question_id` and `delete-testcase/:id` have no `orgId`, so the org guard skips them: an admin of one org can change another org's tests.
 - One `pg.Client` for the whole app serializes every query, and lets one request's transaction absorb other requests' queries. A `pg.Pool` fixes both; Drizzle runs a pool's transactions on a dedicated connection.
 - `get-coding-question` has no role check and returns every expected output.
@@ -915,11 +1110,13 @@ These aren't part of this change, but are worth fixing:
 ## 9. Decisions
 
 Taken (the recommendations):
+
 1. Run and Submit both execute every test, inline and uploaded. Students see pass/fail for each, so they know before submitting that one fails; Submit runs everything again.
 2. Uploaded tests are hidden: students see only pass/fail, time and memory for them.
 3. The total cap is 30 MB per question (`TEST_UPLOAD_MAX_TOTAL_MB`), to raise once Judge0 is self-hosted.
 
 Still to check (infrastructure, not code):
+
 - Production nginx `client_max_body_size`: set it to 20 MB (gzipped uploads are usually far smaller).
 - The Judge0 plan allows 2,000 submissions a day, and each test counts as one submission. Run and Submit each cost one submission per test (inline plus uploaded). With 20 tests per question, that's 100 Runs and Submits a day across all students, so the plan will need to grow with the number of students. Once a batch fails to compile, no further batches are sent.
 - A further saving, not built: reuse the results when a student submits exactly the code they just ran.
@@ -935,19 +1132,19 @@ Still to check (infrastructure, not code):
 
 ### Code
 
-| File | What it does |
-| --- | --- |
-| `src/controller/codingPlatform/judge0.ts` | Batches by count and size, polls status only, stops after a compilation error, fetches output only for failed visible tests, cuts output to 8 KB |
-| `src/controller/codingPlatform/test-files/test-files.format.ts` | File names, UTF-8/BOM/CRLF cleanup, canonical `.in`/`.out` (JSON errors with line and column), Java form, pairing and commit checks |
-| `src/controller/codingPlatform/test-files/test-files.service.ts` | Upload sessions, per-file upload, commit into versions, active version, judge-time loading through the cache, signature guard |
-| `src/controller/codingPlatform/test-files/test-files.repository.ts` | Database access (metadata only), `attachHiddenTestCounts` for student responses |
-| `src/controller/codingPlatform/test-files/test-files.store.ts` | S3 objects `coding-tests/blobs/<sha256>.gz`, hash checked on read |
-| `src/controller/codingPlatform/test-files/test-files.cache.ts` | Memory cache bounded by bytes, one shared load per missing file |
-| `src/controller/codingPlatform/test-files/raw-body.middleware.ts` | Raw, gzip-aware body for the upload route; 16 MB unzipped limit |
-| `src/controller/codingPlatform/test-files/test-files.job.ts` | Daily 3:30 AM (India time) cleanup of expired sessions |
-| `codingPlatform.controller.ts` | The six endpoints of section 4, in the existing controller |
-| `codingPlatform.service.ts` | Judge uses the above; Run and Submit both add the active version's tests; questions without inline tests (create, update, starter code from the uploaded signature); `hiddenTestCount`, C++ decimal hints and a background prefetch in `get-coding-question`; add, update and delete refuse a signature change (409) |
-| `content.service.ts` | `hiddenTestCount` on the chapter, assessment and admin question-list responses |
+| File                                                                | What it does                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/controller/codingPlatform/judge0.ts`                           | Batches by count and size, polls status only, stops after a compilation error, fetches output only for failed visible tests, cuts output to 8 KB                                                                                                                                                                     |
+| `src/controller/codingPlatform/test-files/test-files.format.ts`     | File names, UTF-8/BOM/CRLF cleanup, canonical `.in`/`.out` (JSON errors with line and column), Java form, pairing and commit checks                                                                                                                                                                                  |
+| `src/controller/codingPlatform/test-files/test-files.service.ts`    | Upload sessions, per-file upload, commit into versions, active version, judge-time loading through the cache, signature guard                                                                                                                                                                                        |
+| `src/controller/codingPlatform/test-files/test-files.repository.ts` | Database access (metadata only), `attachHiddenTestCounts` for student responses                                                                                                                                                                                                                                      |
+| `src/controller/codingPlatform/test-files/test-files.store.ts`      | S3 objects `coding-tests/blobs/<sha256>.gz`, hash checked on read                                                                                                                                                                                                                                                    |
+| `src/controller/codingPlatform/test-files/test-files.cache.ts`      | Memory cache bounded by bytes, one shared load per missing file                                                                                                                                                                                                                                                      |
+| `src/controller/codingPlatform/test-files/raw-body.middleware.ts`   | Raw, gzip-aware body for the upload route; 16 MB unzipped limit                                                                                                                                                                                                                                                      |
+| `src/controller/codingPlatform/test-files/test-files.job.ts`        | Daily 3:30 AM (India time) cleanup of expired sessions                                                                                                                                                                                                                                                               |
+| `codingPlatform.controller.ts`                                      | The six endpoints of section 4, in the existing controller                                                                                                                                                                                                                                                           |
+| `codingPlatform.service.ts`                                         | Judge uses the above; Run and Submit both add the active version's tests; questions without inline tests (create, update, starter code from the uploaded signature); `hiddenTestCount`, C++ decimal hints and a background prefetch in `get-coding-question`; add, update and delete refuse a signature change (409) |
+| `content.service.ts`                                                | `hiddenTestCount` on the chapter, assessment and admin question-list responses                                                                                                                                                                                                                                       |
 
 ### Response changes the frontend should handle
 

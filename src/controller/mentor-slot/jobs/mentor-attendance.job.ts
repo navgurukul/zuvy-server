@@ -13,12 +13,15 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { db } from 'src/db';
 import {
   users,
   zuvyMentorSessionAttendance,
   zuvyMentorSlotAvailability,
   zuvyMentorSlotBooking,
+  zuvyUserRoles,
+  zuvyUserRolesAssigned,
 } from '../../../../drizzle/schema';
 import { ZoomService } from 'src/services/zoom/zoom.service';
 import { MentorSlotService } from '../mentor-slot.service';
@@ -31,6 +34,8 @@ import {
   outcomeRefundsCredit,
   runsInSessionWindow,
 } from '../attendance/mentor-attendance.util';
+
+const studentUser = alias(users, 'student_user');
 
 // Wait this long after a slot ends before the first check, so Zoom has
 // usually finished the meeting and its participant report.
@@ -48,7 +53,7 @@ const RETRY_INTERVAL_MS = 30 * 60 * 1000;
 const BATCH_SIZE = 20;
 
 // Off unless MENTOR_ATTENDANCE_JOB_ENABLED=true, like the other background
-// workers. Turn it on only once migration 0047 is applied, and on one server
+// workers. Turn it on only once migration 0049 is applied, and on one server
 // only: on several, each calls Zoom for the same sessions (the claim in
 // record() still stops a double refund).
 export function mentorAttendanceJobEnabled(
@@ -105,6 +110,39 @@ export class MentorAttendanceJob implements OnModuleInit {
     }
   }
 
+  /**
+   * Emails of the org's admins and the super admins, who may join a session to
+   * watch it. Never includes the booking's student.
+   */
+  private async adminEmails(
+    organizationId: number | null | undefined,
+    studentEmail: string | null | undefined,
+  ): Promise<string[]> {
+    const rows = await db
+      .selectDistinct({ email: users.email })
+      .from(zuvyUserRolesAssigned)
+      .innerJoin(
+        zuvyUserRoles,
+        eq(zuvyUserRoles.id, zuvyUserRolesAssigned.roleId),
+      )
+      .innerJoin(users, eq(users.id, zuvyUserRolesAssigned.userId))
+      .where(
+        or(
+          eq(zuvyUserRoles.name, 'super_admin'),
+          organizationId
+            ? and(
+                eq(zuvyUserRoles.name, 'admin'),
+                eq(zuvyUserRolesAssigned.organizationId, organizationId),
+              )
+            : sql`false`,
+        ),
+      );
+    const student = (studentEmail ?? '').trim().toLowerCase();
+    return rows
+      .map((r) => (r.email ?? '').trim().toLowerCase())
+      .filter((e) => e && e !== student);
+  }
+
   private findCandidates(now: Date) {
     return (
       db
@@ -115,6 +153,8 @@ export class MentorAttendanceJob implements OnModuleInit {
           slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
           slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
           mentorEmail: users.email,
+          organizationId: zuvyMentorSlotBooking.organizationId,
+          studentEmail: studentUser.email,
         })
         .from(zuvyMentorSlotBooking)
         .innerJoin(
@@ -125,6 +165,10 @@ export class MentorAttendanceJob implements OnModuleInit {
           ),
         )
         .innerJoin(users, eq(users.id, zuvyMentorSlotBooking.mentorUserId))
+        .leftJoin(
+          studentUser,
+          eq(studentUser.id, zuvyMentorSlotBooking.studentUserId),
+        )
         .leftJoin(
           zuvyMentorSessionAttendance,
           eq(
@@ -179,6 +223,8 @@ export class MentorAttendanceJob implements OnModuleInit {
       slotStart: Date;
       slotEnd: Date;
       mentorEmail: string | null;
+      organizationId?: number | null;
+      studentEmail?: string | null;
     },
     now: Date,
   ) {
@@ -215,6 +261,13 @@ export class MentorAttendanceJob implements OnModuleInit {
         instanceCount,
         participants,
         mentorEmail: booking.mentorEmail,
+        // Admins who joined to watch are neither the mentor nor the student.
+        ignore: {
+          emails: await this.adminEmails(
+            booking.organizationId,
+            booking.studentEmail,
+          ),
+        },
         meetingState,
         slotEnd,
         now,
