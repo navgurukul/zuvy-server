@@ -5,6 +5,7 @@ import {
   formatIst,
   istDate,
   istWallClock,
+  overallScoresText,
 } from './afe-report.rows';
 
 export const XLSX_CONTENT_TYPE =
@@ -38,6 +39,10 @@ export const COLUMN_SOURCES: Record<string, string> = {
     'Tour sign-up form. Several grades when a teacher ticked more than one.',
   'Enter school type': 'Tour sign-up form, in English.',
   'Course content': 'The tour the student finished.',
+  Tour_ID:
+    'From the CT Inventory: CT-L-AWS-01 (AWS Data Center), CT-L-FC-01 (Robotics Fulfillment Center), CT-L-AM-01 (Amazon Music).',
+  Distribution_Channel_Host_ID:
+    'From the CT Inventory, by tour and language: AFE-IN-<AWS|FC|AM>-ZVY-<language code>-<year>, e.g. AFE-IN-FC-ZVY-HI-2025 for the Hindi Robotics tour. Language codes: EN, HI, TA, TE, KN, MR, GU, OR.',
   'Session ID':
     'The login session in which the tour was finished: CT_IN_<date>_<UDISE>_<number> (NUDISE in place of the UDISE code when the school is not in the list). Empty for tours finished before session IDs started (28 Oct 2026).',
   completion_date:
@@ -47,8 +52,12 @@ export const COLUMN_SOURCES: Record<string, string> = {
   data_collection_method:
     'Classroom aggregation when student_count is more than 1, otherwise Individual.',
   unit_type: 'Students; Teachers only for a teacher who watched alone.',
+  csat_avg:
+    'Feedback form "Rate your overall Career Tour experience": 1-5 stars (5 = Excellent). The respondent\'s own rating; for a classroom it is the rating the teacher gave for the class. Empty if not answered.',
   itp_avg:
-    'Average of feedback Q5 (star rating, 1-5) and Q6 (likely to recommend, 0-10, converted to 1-5: 0 = 1, 10 = 5), one decimal. Empty if neither was answered.',
+    'Feedback form "How much did this tour help you (or your students) gain interest in exploring careers of the future?": A lot = 5, Somewhat = 4, Neutral = 3, Not much = 2, Not at all = 1. Empty if not answered.',
+  nps_score:
+    'Feedback form "How likely are you to recommend this Career Tour to others?": the respondent\'s rating from 0 to 10 (9-10 promoter, 7-8 passive, 0-6 detractor). For a classroom it is the rating the teacher gave. Empty if the answer is not a number from 0 to 10. The NPS of the period (% promoters - % detractors, -100 to +100) is under "Overall scores" above.',
   total_watch_time_seconds:
     'Total length of the tour videos the student finished.',
   session_completed_flag:
@@ -95,10 +104,17 @@ export async function buildWorkbook(report: BuiltReport): Promise<Buffer> {
       ...row,
       // Excel has no time zones: write the Indian wall-clock time.
       completionDate: istWallClock(row.completionDate),
-      itpAvg: row.itpAvg ?? null, // a truly empty cell, not ""
+      // A truly empty cell, not "", when there is no answer.
+      csatAvg: row.csatAvg ?? null,
+      itpAvg: row.itpAvg ?? null,
+      npsScore: row.npsScore ?? null,
     });
   }
   sheet.getColumn('completionDate').numFmt = 'mm/dd/yyyy", "h:mm:ss AM/PM';
+  // The guide asks for exactly two decimals: 4 shows as 4.00.
+  for (const key of ['csatAvg', 'itpAvg', 'npsScore']) {
+    sheet.getColumn(key).numFmt = '0.00';
+  }
   const header = sheet.getRow(1);
   header.font = { bold: true };
   header.fill = {
@@ -126,6 +142,7 @@ export async function buildWorkbook(report: BuiltReport): Promise<Buffer> {
   addPair('Period (India time)', periodLabel(report));
   addPair('Generated', formatIst(report.generatedAt));
   addPair('Finished tours', String(report.rows.length));
+  addPair('Overall scores', overallScoresText(report.rows));
   addPair(
     'One row is',
     'one student who signed up with a Student ID (without an email) and finished one tour, i.e. submitted the tour feedback form in this period. Google sign-in accounts, staff accounts and test courses are not included.',

@@ -40,6 +40,7 @@ export interface SignupQuestionIds {
 }
 
 export interface FeedbackQuestionIds {
+  interest?: number;
   rating?: number;
   recommend?: number;
   bestPart?: number;
@@ -97,6 +98,19 @@ export const MAX_STUDENT_COUNT = 500;
 
 const STARS = /[⭐★]/gu; // ⭐ ★, for counting with match()
 const HAS_STAR = /[⭐★]/u;
+
+// Feedback Q1, "How much did this tour help you gain interest in exploring
+// careers of the future?", has the same five faces in every language, from
+// "A lot" (😀) to "Not at all" (😞).
+const INTEREST_BY_FACE: [string, number][] = [
+  ['😀', 5],
+  ['🙂', 4],
+  ['😐', 3],
+  ['🙁', 2],
+  ['😞', 1],
+];
+const hasFace = (value: string) =>
+  INTEREST_BY_FACE.some(([face]) => value.includes(face));
 
 function optionEntries(q: FormQuestion): [string, string][] {
   if (!q.options || typeof q.options !== 'object') return [];
@@ -167,6 +181,12 @@ export function detectFeedbackQuestions(
       q.typeId === QUESTION_TYPE.MULTIPLE_CHOICE &&
       optionEntries(q).some(([, v]) => HAS_STAR.test(v)),
   );
+  const interest = questions.find(
+    (q) =>
+      q !== rating &&
+      q.typeId === QUESTION_TYPE.MULTIPLE_CHOICE &&
+      optionEntries(q).some(([, v]) => hasFace(v)),
+  );
   const longText = questions.filter(
     (q) => q.typeId === QUESTION_TYPE.LONG_TEXT,
   );
@@ -176,6 +196,7 @@ export function detectFeedbackQuestions(
   // suggestions.
   const [bestPart, improvements] = longText.filter((q) => q !== recommend);
   return {
+    interest: interest?.id,
     rating: rating?.id,
     recommend: recommend?.id,
     bestPart: bestPart?.id,
@@ -275,20 +296,34 @@ export function recommendScoreOf(
 }
 
 /**
- * itp_avg: the star rating (1-5) and the recommend score converted to the
- * same 1-5 scale (0 -> 1, 10 -> 5), averaged and rounded to one decimal. If
- * only one was answered, that one is used.
+ * Interest in careers of the future, 1-5 (itp_avg), from the face on the
+ * chosen option: 😀 "A lot" = 5 ... 😞 "Not at all" = 1. Without a face, the
+ * five options are taken in their usual order, best first.
  */
-export function itpAverage(
-  stars: number | null,
-  recommend: number | null,
+export function interestScoreAnswer(
+  q: FormQuestion | undefined,
+  answer: FormAnswer | undefined,
 ): number | null {
-  const parts: number[] = [];
-  if (stars !== null) parts.push(stars);
-  if (recommend !== null) parts.push(1 + recommend * 0.4);
-  if (parts.length === 0) return null;
-  const mean = parts.reduce((a, b) => a + b, 0) / parts.length;
-  return Math.round(mean * 10) / 10;
+  if (!q) return null;
+  const [chosen] = chosenTexts(q, answer);
+  if (chosen === undefined) return null;
+  const face = INTEREST_BY_FACE.find(([f]) => chosen.includes(f));
+  if (face) return face[1];
+  const [key] = chosenKeys(answer);
+  const n = Number(key);
+  return optionEntries(q).length === 5 && n >= 1 && n <= 5 ? 6 - n : null;
+}
+
+/**
+ * One respondent's Net Promoter Score from the 0-10 recommend answer:
+ * promoters (9-10) count +100, passives (7-8) 0, detractors (0-6) -100.
+ * Averaging these over many respondents gives % promoters - % detractors.
+ */
+export function npsScoreOf(recommend: number | null): number | null {
+  if (recommend === null) return null;
+  if (recommend >= 9) return 100;
+  if (recommend >= 7) return 0;
+  return -100;
 }
 
 export function textAnswer(answer: FormAnswer | undefined): string {

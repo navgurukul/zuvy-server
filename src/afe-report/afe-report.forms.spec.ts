@@ -5,8 +5,9 @@ import {
   detectSignupQuestions,
   feedbackText,
   gradeAnswer,
-  itpAverage,
+  interestScoreAnswer,
   looksLikeEmail,
+  npsScoreOf,
   recommendScoreOf,
   roleAnswer,
   roleOf,
@@ -74,11 +75,13 @@ describe('AFE forms: question detection on the real production forms', () => {
   });
 
   it.each(LANGUAGES)(
-    '%s feedback form: rating, recommend and both free-text questions',
+    '%s feedback form: interest, rating, recommend and both free-text questions',
     (lang) => {
       const { feedback } = AFE_FORMS[lang];
       const ids = detectFeedbackQuestions(feedback);
-      // Q5 stars, Q6 recommend 0-10, Q3 favourite part, Q4 suggestions.
+      // Q1 interest (faces), Q5 stars, Q6 recommend 0-10, Q3 favourite part,
+      // Q4 suggestions.
+      expect(ids.interest).toBe(feedback[0].id);
       expect(ids.rating).toBe(feedback[4].id);
       expect(ids.recommend).toBe(feedback[5].id);
       expect(ids.bestPart).toBe(feedback[2].id);
@@ -193,13 +196,60 @@ describe('AFE forms: reading answers', () => {
     expect(recommendScoreOf(null)).toBeNull();
   });
 
-  it('itp_avg averages stars with the recommend score on a 1-5 scale', () => {
-    expect(itpAverage(4, 10)).toBe(4.5); // (4 + 5) / 2
-    expect(itpAverage(5, 8)).toBe(4.6); // (5 + 4.2) / 2
-    expect(itpAverage(3, 0)).toBe(2); // (3 + 1) / 2
-    expect(itpAverage(4, null)).toBe(4);
-    expect(itpAverage(null, 5)).toBe(3);
-    expect(itpAverage(null, null)).toBeNull();
+  it.each(LANGUAGES)(
+    '%s: interest (itp) is 5 for "A lot" down to 1 for "Not at all"',
+    (lang) => {
+      const { feedback } = AFE_FORMS[lang];
+      const q = byId(feedback, detectFeedbackQuestions(feedback).interest);
+      const scores = [1, 2, 3, 4, 5].map((k) =>
+        interestScoreAnswer(q, { chosenOptions: [k], answer: null }),
+      );
+      expect(scores).toEqual([5, 4, 3, 2, 1]);
+      expect(
+        interestScoreAnswer(q, { chosenOptions: [], answer: null }),
+      ).toBeNull();
+      expect(interestScoreAnswer(undefined, undefined)).toBeNull();
+    },
+  );
+
+  it('interest follows the face, not the position, and falls back to order without faces', () => {
+    const reordered: FormQuestion = {
+      id: 1,
+      typeId: 1,
+      question: 'Interest',
+      options: { '1': '😞 Not at all', '2': '😀 A lot' },
+    };
+    expect(
+      interestScoreAnswer(reordered, { chosenOptions: [1], answer: null }),
+    ).toBe(1);
+    expect(
+      interestScoreAnswer(reordered, { chosenOptions: [2], answer: null }),
+    ).toBe(5);
+    const plain: FormQuestion = {
+      id: 2,
+      typeId: 1,
+      question: 'Interest',
+      options: {
+        '1': 'A lot',
+        '2': 'b',
+        '3': 'c',
+        '4': 'd',
+        '5': 'Not at all',
+      },
+    };
+    expect(
+      interestScoreAnswer(plain, { chosenOptions: [2], answer: null }),
+    ).toBe(4);
+  });
+
+  it('nps: promoters 100, passives 0, detractors -100', () => {
+    expect(npsScoreOf(10)).toBe(100);
+    expect(npsScoreOf(9)).toBe(100);
+    expect(npsScoreOf(8.5)).toBe(0);
+    expect(npsScoreOf(7)).toBe(0);
+    expect(npsScoreOf(6)).toBe(-100);
+    expect(npsScoreOf(0)).toBe(-100);
+    expect(npsScoreOf(null)).toBeNull();
   });
 
   it('feedback text and email helpers', () => {
