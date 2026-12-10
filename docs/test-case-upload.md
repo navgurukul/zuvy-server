@@ -126,7 +126,7 @@ One more fact: pretty-printed JSON never reaches Judge0 today. The judge compact
 
 Why one request per file:
 
-- **Small requests.** A 5 MB input gzips to tens or hundreds of KB, so nginx and body limits never matter, and memory per request is bounded.
+- **Small requests.** Each request carries one gzipped file, and memory per request is bounded. A file of numbers gzips to about a quarter of its size, so a 5 MB input is still about 1.1 MB: over nginx's default limit of 1 MB (see "Deploying", step 4).
 - **Immediate errors.** Each file is checked the moment it arrives, and the error shows next to that file.
 - **Cheap retries.** A failed file is retried alone. 200 files means 200 small requests, 4 at a time.
 - **No new setup.** Same auth, CORS and S3 client.
@@ -173,7 +173,7 @@ Why one request per file:
   - CRLF and CR line endings become LF.
   - Each change is returned as a warning.
 - So for JSON values, **checking and compacting JSON is required, not optional**: the starter code reads one line per parameter and prints compact JSON.
-- Java (language 96) gets the `formatForJavaStrict` form, derived from the canonical text at judge time, the same way inline tests get it today.
+- Java (language 96) gets the `formatForJavaStrict` form, derived from the canonical text at judge time, the same way inline tests get it today. That form is JSON with no quotes around text values; objects keep their braces, because the Java starter code knows an object only by them.
 - The C++ starter code needs to know whether numeric arrays contain decimals. The upload records this per parameter, the commit stores it with the version (`numeric_hints`), and template generation uses it along with the inline tests.
 - Full-program (stdin/stdout) questions could use the same pipeline later, without the signature step. Their files would be used as they are after the cleanup above, and JSON compaction would become an optional checkbox.
 
@@ -318,6 +318,7 @@ Submit → question row (+ inline tests, as today) → active_test_set_id
 - Stop sending batches once one comes back with _Compilation Error_: every test would fail the same way.
 - Poll with `fields=token,status_id,time,memory` only. When all are done, fetch `stdout,stderr,compile_output` (base64-encoded) only for failed inline tests. Never fetch `stdin` or `expected_output` back; we already have them.
 - Set `max_file_size` on submissions whose expected output is close to 1 MB, but only once the `.out` limit is raised.
+- Send `memory_limit` 512000 (KB) with every submission. Judge0's own limit is 256 MB, and Java needs about 258 MB to read a 5 MB test, so it was killed with "Runtime Error (NZEC)".
 - Make the polling deadline grow with the number of batches, instead of a fixed 15 s.
 - Responses: inline tests as today, but with stdout and expected output cut to 8 KB. Uploaded tests return only name, status, time and memory, and that's all that gets stored for them.
 
@@ -1018,15 +1019,13 @@ Wiring it to a page:
         test.in,
       );
     });
-    document
-      .querySelector('#problems')
-      .replaceChildren(
-        ...picked.errors.map((e) =>
-          Object.assign(document.createElement('li'), {
-            textContent: `${e.fileName}: ${e.message}`,
-          }),
-        ),
-      );
+    document.querySelector('#problems').replaceChildren(
+      ...picked.errors.map((e) =>
+        Object.assign(document.createElement('li'), {
+          textContent: `${e.fileName}: ${e.message}`,
+        }),
+      ),
+    );
     document.querySelector('#upload').disabled =
       picked.errors.length > 0 || picked.tests.length === 0;
   }
@@ -1117,7 +1116,7 @@ Taken (the recommendations):
 
 Still to check (infrastructure, not code):
 
-- Production nginx `client_max_body_size`: set it to 20 MB (gzipped uploads are usually far smaller).
+- nginx `client_max_body_size` on dev, stage and production: the limit in effect is nginx's default, so every request above 1 MB is refused. Set it to 20 MB ("Deploying", step 4).
 - The Judge0 plan allows 2,000 submissions a day, and each test counts as one submission. Run and Submit each cost one submission per test (inline plus uploaded). With 20 tests per question, that's 100 Runs and Submits a day across all students, so the plan will need to grow with the number of students. Once a batch fails to compile, no further batches are sent.
 - A further saving, not built: reuse the results when a student submits exactly the code they just ran.
 
@@ -1128,7 +1127,7 @@ Still to check (infrastructure, not code):
 1. **Before** deploying the code, apply `drizzle/migrations/0050_coding_test_sets.sql`, then `drizzle/migrations/0051_test_case_results_keep.sql`. Both only add tables and nullable columns, change no row, and are safe to run twice. Without 0050, every query that reads all columns of `zuvy_coding_questions` fails; without 0051 (`std_in` and `expected_output` on `zuvy_test_cases_submission`), Submit and the submission history fail. The last statement of 0051 prints `ready_for_new_code`: deploy only when it says `true`. Run the migrations as the app's database user, with `search_path` set to the app's schema and nothing else (`SET search_path TO main;`, or `stage_template` where `ENV_NOTE` says so); the check prints the schema it changed, and says `false` if the new tables ended up in another schema. It covers these two files only, not the other migrations of the same release.
 2. Nothing in `.env` is required. Uploaded files use the existing `S3_BUCKET_NAME`, `S3_REGION` (default `ap-south-1`), `S3_ACCESS_KEY_ID` and `S3_SECRET_KEY_ACCESS`, and the judge keeps using `RAPID_BASE_URL`, `RAPID_API_KEY` and `RAPID_HOST`.
 3. Optional settings (defaults in brackets): `TEST_UPLOAD_MAX_FILE_MB` (16), `TEST_UPLOAD_MAX_IN_MB` (5), `TEST_UPLOAD_MAX_OUT_MB` (1), `TEST_UPLOAD_MAX_TESTS` (200), `TEST_UPLOAD_MAX_TOTAL_MB` (30), `TEST_UPLOAD_SESSION_HOURS` (24), `TEST_CACHE_MAX_MB` (256), `TEST_DISK_CACHE_MB` (1024; 0 = off), `TEST_DISK_CACHE_DIR` (the system temp folder + `/zuvy-test-files`), `JUDGE0_MAX_BATCH_SIZE` (otherwise read once from `GET /config_info`, falling back to 20), `JUDGE0_MAX_BATCH_MB` (8), `JUDGE0_PARALLEL_BATCHES` (2), `JUDGE0_MAX_WAIT_SECONDS` (60: how long a Run or Submit waits for each batch of up to 20 tests before answering "Code execution timed out"; it was 15 s, which turned slow code into that error where the code before the uploads waited for the judge's verdict. A Run or Submit can then take a minute or more: if nginx or the load balancer cuts requests at 60 s, their default, raise that limit or lower this setting, or the student gets a 504 instead of the answer).
-4. Set nginx `client_max_body_size` to 20 MB.
+4. Set nginx `client_max_body_size` to 20 MB: add `client_max_body_size 20m;` to the API's `server` block, then run `sudo nginx -t && sudo systemctl reload nginx`. Without it nginx uses its default of 1 MB and answers 413 itself, with no CORS headers, so the browser shows only a failed request. An upload whose gzipped size is above 1 MB then fails (a 5 MB file of numbers gzips to about 1.1 MB, a 4 MB one to about 0.9 MB), and so does any JSON request above 1 MB.
 5. **After** the code is deployed, apply `drizzle/migrations/0059_test_case_results_set_null.sql` (numbered after the other migrations, so it is not run with the pre-deploy ones), in autocommit mode (psql's default), with the same user and `search_path`. It changes the `testcast_id` key of `zuvy_test_cases_submission` from `ON DELETE CASCADE` to `ON DELETE SET NULL` in three short steps that don't block the app. It drops the old key only once the new one is in place, and can be run again if a step fails; its last statement shows the result (one row, `SET NULL`, `validated = true`). It comes after the deploy because only the new code gives a result whose test case was deleted a stand-in `testCases`: older code returns `null` there, and the submission pages of the frontend fail on that. Until it is applied, deleting or replacing a test case still deletes the students' results for it, as it always did. Do not run `npm run migration:push` on production: `drizzle/schema.ts` already describes this key as `SET NULL`, so a push would change it at once, before the code, by dropping the key and adding it again under a lock.
 6. Going back to older code: before step 5 it is safe while no question has uploaded tests (older code would judge such a question on its inline tests only). After step 5 it is not: for every result whose test case was deleted or replaced since, older code returns `testCases: null` and the submission pages fail, and putting the old key back does not undo that. So apply step 5 once the new code has proven itself.
 

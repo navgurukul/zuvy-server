@@ -854,15 +854,18 @@ export function canonicalOutput(
 
 // ---------------------------------------------------------------- per language
 
-/** Java's value format (moved here from CodingPlatformService, unchanged). */
+/**
+ * Java's value format: JSON with no quotes around text values. Objects keep
+ * their braces: the Java starter code's parser knows an object only by them
+ * (without them an object reached the student's function as plain text).
+ */
 export function formatForJavaStrict(jsData: any): any {
   if (Array.isArray(jsData)) {
     return `[${jsData.map((item) => formatForJavaStrict(item)).join(',')}]`;
   } else if (typeof jsData === 'object' && jsData !== null) {
-    if (Object.keys(jsData).length === 0) return `{}`;
-    return `${Object.entries(jsData)
+    return `{${Object.entries(jsData)
       .map(([key, value]) => `"${key}":${formatForJavaStrict(value)}`)
-      .join(',')}`;
+      .join(',')}}`;
   } else {
     return jsData;
   }
