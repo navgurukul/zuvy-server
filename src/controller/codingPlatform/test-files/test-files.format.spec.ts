@@ -25,6 +25,7 @@ import {
   validateSignature,
 } from './test-files.format';
 import { generateCppTemplate } from '../../../helpers/cpp/generateCpp';
+import { generateTemplates } from '../../../helpers/index';
 
 const codeOf = (fn: () => unknown): string => {
   try {
@@ -541,6 +542,47 @@ describe('Java format', () => {
     expect(
       javaOutput(canonicalOutput('["prem", "a\\"b"]', sig).text, sig),
     ).toBe(java.expected);
+  });
+
+  // The Java starter code knows an object by its braces (parseJavaStrictFormat);
+  // without them an object reached the student's function as plain text.
+  it('keeps the braces of objects, at the top and inside arrays and objects', () => {
+    const object: Signature = {
+      inputs: [{ name: 'input1', type: 'jsonType' }],
+      output: 'jsonType',
+    };
+    expect(javaInput('{"nums":[1,1,2],"k":2}', object)).toBe(
+      '{"nums":[1,1,2],"k":2}',
+    );
+    expect(javaOutput('[{"id":1,"tag":"a"},{"id":2,"tag":"b"}]', object)).toBe(
+      '[{"id":1,"tag":a},{"id":2,"tag":b}]',
+    );
+    expect(
+      inlineCase(
+        {
+          inputs: [
+            {
+              parameterName: 'm',
+              parameterType: 'map',
+              parameterValue: { a: { b: 1 } },
+            },
+          ],
+          expectedOutput: { parameterType: 'object', parameterValue: {} },
+        },
+        96,
+      ),
+    ).toEqual({ stdin: '{"a":{"b":1}}', expected: '{}' });
+  });
+
+  it('gives the Java starter code a parser that reads the values inside an object', async () => {
+    const [, templates] = await generateTemplates(
+      'f',
+      [{ parameterName: 'input1', parameterType: 'jsonType' }],
+      'int',
+    );
+    const java = Buffer.from(templates.java.template, 'base64').toString();
+    // An array or object inside an object is parsed, not left as text.
+    expect(java).toContain('map.put(key, parseJavaStrictFormat(value));');
   });
 });
 
