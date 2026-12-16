@@ -247,23 +247,15 @@ export class AdminMentorSessionsService {
     bootcampId: number | null | undefined,
   ) {
     const isOrgAdmin = this.isOrgAdmin(user);
+
     if (!isOrgAdmin && !bootcampId) {
       throw new ForbiddenException(
         'Select a course to view mentorship sessions.',
       );
     }
-
     await this.assertMentorshipEnabled(bootcampId);
-    if (isOrgAdmin) return;
 
-    if (
-      !this.isOps(user) ||
-      !(await this.courseViewMentorshipOn(orgId, bootcampId as number))
-    ) {
-      throw new ForbiddenException(
-        'You do not have permission to view mentorship for this course.',
-      );
-    }
+    if (isOrgAdmin) return;
   }
 
   /**
