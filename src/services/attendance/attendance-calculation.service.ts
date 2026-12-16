@@ -225,9 +225,18 @@ export class AttendanceCalculationService {
             userId: number;
             userEmail: string;
           };
-          const rec = userEmail
-            ? students.find((s: any) => s.email?.toLowerCase() === userEmail)
+          // const rec = userEmail
+          //   ? students.find((s: any) => s.email?.toLowerCase() === userEmail)
+          //   : undefined;
+
+          const normalizedUserEmail = userEmail?.trim().toLowerCase();
+          const rec = normalizedUserEmail
+            ? students.find(
+                (s: any) =>
+                  s.email?.trim().toLowerCase() === normalizedUserEmail,
+              )
             : undefined;
+
           if (rec) {
             setEntry(sessionId, userId, {
               status: rec.attendance || 'absent',

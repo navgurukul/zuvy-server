@@ -1525,6 +1525,10 @@ export class RecordingWorkerService implements OnModuleInit {
       this.logger.warn(
         `Live meeting check error for job ${job.id}: ${liveErr.message}`,
       );
+      return {
+        eligible: false,
+        reason: 'Unable to verify whether the Zoom meeting is live.',
+      };
     }
 
     try {
@@ -1541,6 +1545,10 @@ export class RecordingWorkerService implements OnModuleInit {
       this.logger.warn(
         `Zoom cloud processing check error for job ${job.id}: ${procErr.message}`,
       );
+      return {
+        eligible: false,
+        reason: 'Unable to verify Zoom cloud recording processing status.',
+      };
     }
 
     return { eligible: true };
