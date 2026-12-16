@@ -345,6 +345,58 @@ export class ZoomService {
    * `who_goes_to_waiting_room` and falls back to the host's account/group
    * default (verified via Zoom's own API validation).
    */
+  /**
+   * Mentorship meetings: everyone gets in at any time, even before the mentor
+   * starts it, and nobody waits in a waiting room. Registration stays on
+   * (auto-approved), because a registered person joins under their own name
+   * and Zoom reports their email, which is how live status and attendance
+   * tell the student apart from anyone else. The app registers the student
+   * when they book and an admin when they press Join, so neither sees the
+   * registration form. jbh_time 0 = any time; the app itself only shows the
+   * link from 10 min before start. No registration emails are sent.
+   */
+  buildMentorMeetingAccessSettings() {
+    return {
+      waiting_room: false,
+      join_before_host: true,
+      jbh_time: 0,
+      approval_type: 0,
+      registrants_confirmation_email: false,
+      registrants_email_notification: false,
+    };
+  }
+
+  /**
+   * Puts a mentorship meeting back to the open settings above if anything
+   * (a host editing it in Zoom, an older booking made with the old settings)
+   * changed them. Reads first and only PATCHes on drift, so the
+   * meeting.updated webhook this PATCH triggers settles at once. Returns the
+   * meeting's join link.
+   */
+  async reaffirmMentorMeetingAccessSettings(
+    meetingId: string,
+  ): Promise<{ success: boolean; data?: { joinUrl: string }; error?: string }> {
+    const meeting = await this.getMeeting(meetingId);
+    if (!meeting.success || !meeting.data) {
+      return { success: false, error: meeting.error };
+    }
+    const s = (meeting.data.settings || {}) as any;
+    const want = this.buildMentorMeetingAccessSettings();
+    const drifted =
+      s.waiting_room !== want.waiting_room ||
+      s.join_before_host !== want.join_before_host ||
+      Number(s.jbh_time ?? 0) !== want.jbh_time ||
+      Number(s.approval_type ?? -1) !== want.approval_type;
+    if (drifted) {
+      try {
+        await this.updateMeeting(meetingId, { settings: want } as any);
+      } catch (error: any) {
+        return { success: false, error: error.message };
+      }
+    }
+    return { success: true, data: { joinUrl: meeting.data.join_url } };
+  }
+
   private buildMeetingWaitingRoomSettings() {
     return {
       waiting_room: true,
@@ -570,10 +622,21 @@ export class ZoomService {
   }
 
   // Re-added helper: create meeting for specific user (email or userId)
+  /**
+   * accessPolicy:
+   *  - 'invited_only' (default, classes): waiting room for anyone not invited.
+   *  - 'open' (mentorship): buildMentorMeetingAccessSettings, i.e. join any
+   *    time, no waiting room, registration on (people are pre-registered).
+   */
   async createMeetingForUser(
     userEmailOrId: string,
     meetingData: ZoomMeetingRequest,
+    options: { accessPolicy?: 'invited_only' | 'open' } = {},
   ): Promise<{ success: boolean; data?: ZoomMeetingResponse; error?: string }> {
+    const accessSettings =
+      options.accessPolicy === 'open'
+        ? this.buildMentorMeetingAccessSettings()
+        : this.buildMeetingWaitingRoomSettings();
     try {
       const url = `${this.baseUrl}/users/${encodeURIComponent(userEmailOrId)}/meetings`;
 
@@ -596,10 +659,11 @@ export class ZoomService {
         );
       }
 
-      // Step 2: Enforce Meeting-Level Waiting Room directly in initial POST payload.
+      // Step 2: Enforce the meeting-level access policy (waiting room for
+      // classes, open for mentorship) directly in the initial POST payload.
       meetingData.settings = {
         ...(meetingData.settings || {}),
-        ...this.buildMeetingWaitingRoomSettings(),
+        ...accessSettings,
       };
 
       const response: AxiosResponse<ZoomMeetingResponse> = await axios.post(
@@ -610,18 +674,19 @@ export class ZoomService {
 
       const meeting = response.data;
 
-      // Explicitly patch meeting to guarantee meeting-level Waiting Room setting
+      // Explicitly patch the meeting to guarantee its access policy (the
+      // host's user-level defaults can win over the POST payload).
       try {
         const patchUrl = `${this.baseUrl}/meetings/${meeting.id}`;
         await axios.patch(
           patchUrl,
           {
-            settings: this.buildMeetingWaitingRoomSettings(),
+            settings: accessSettings,
           },
           { headers },
         );
         this.logger.log(
-          `Patched meeting-level Waiting Room for Zoom meeting: ${meeting.id}`,
+          `Patched meeting-level access settings for Zoom meeting: ${meeting.id}`,
         );
       } catch (patchErr: any) {
         this.logger.warn(
@@ -1146,6 +1211,21 @@ export class ZoomService {
   }
 
   /**
+   * Ends a meeting that is in progress (everyone is removed). Zoom refuses to
+   * delete a running meeting, so a live session that is cancelled is ended
+   * first. Fails harmlessly if the meeting isn't running.
+   */
+  async endMeeting(meetingId: string): Promise<void> {
+    const url = `${this.baseUrl}/meetings/${meetingId}/status`;
+    await axios.put(
+      url,
+      { action: 'end' },
+      { headers: await this.getHeaders() },
+    );
+    this.logger.log(`Zoom meeting ended: ${meetingId}`);
+  }
+
+  /**
    * Get meeting details
    */
   async getMeeting(
@@ -1167,6 +1247,175 @@ export class ZoomService {
       return {
         success: false,
         error: `Failed to fetch Zoom meeting: ${error.response?.data?.message || error.message}`,
+      };
+    }
+  }
+
+  /**
+   * Whether a Zoom user in this account has a paid (Licensed) seat. Only
+   * licensed users in the same account can be a meeting's alternative host.
+   */
+  async isLicensedUser(email: string): Promise<boolean> {
+    const user = await this.getUser(email);
+    return Boolean(
+      user.success &&
+      Number(user.data?.type) === 2 &&
+      (user.data?.status ?? 'active') === 'active',
+    );
+  }
+
+  /**
+   * Makes a licensed user an alternative host of a meeting (kept alongside any
+   * existing ones). An alternative host signed in to Zoom joins with host
+   * rights: any time, even before the host, with no registration form or
+   * waiting room. No email is sent to them. Returns the meeting's join link.
+   */
+  async addAlternativeHost(
+    meetingId: string,
+    email: string,
+  ): Promise<{ success: boolean; data?: { joinUrl: string }; error?: string }> {
+    const meeting = await this.getMeeting(meetingId);
+    if (!meeting.success || !meeting.data) {
+      return { success: false, error: meeting.error };
+    }
+    const wanted = email.trim().toLowerCase();
+    const current = String(
+      (meeting.data.settings as any)?.alternative_hosts || '',
+    )
+      .split(/[;,]/)
+      .map((e) => e.trim())
+      .filter(Boolean);
+    if (!current.some((e) => e.toLowerCase() === wanted)) {
+      try {
+        await axios.patch(
+          `${this.baseUrl}/meetings/${encodeURIComponent(meetingId)}`,
+          {
+            settings: {
+              alternative_hosts: [...current, email.trim()].join(';'),
+              alternative_hosts_email_notification: false,
+            },
+          },
+          { headers: await this.getHeaders() },
+        );
+      } catch (error: any) {
+        const message = error.response?.data?.message || error.message;
+        this.logger.warn(
+          `Could not add an alternative host to meeting ${meetingId}: ${message}`,
+        );
+        return { success: false, error: message };
+      }
+    }
+    return { success: true, data: { joinUrl: meeting.data.join_url } };
+  }
+
+  /**
+   * A user's Zoom Access Key, which lets them start or join a meeting they
+   * host or co-host without signing in to Zoom. Needs the app scope
+   * user:read:zak:admin; without it this returns success: false.
+   */
+  async getUserZak(
+    email: string,
+  ): Promise<{ success: boolean; token?: string; error?: string }> {
+    try {
+      const res = await axios.get(
+        `${this.baseUrl}/users/${encodeURIComponent(email)}/token`,
+        { headers: await this.getHeaders(), params: { type: 'zak' } },
+      );
+      return res.data?.token
+        ? { success: true, token: res.data.token }
+        : { success: false, error: 'Zoom returned no token' };
+    } catch (error: any) {
+      return {
+        success: false,
+        error: error.response?.data?.message || error.message,
+      };
+    }
+  }
+
+  /**
+   * Registers someone on a meeting and returns their personal join link.
+   *
+   * Mentorship meetings are created with registration on (approval_type 0,
+   * auto-approved) and a waiting room for anyone not invited. A personal
+   * registrant link skips the registration form, and registrants count as
+   * invited, so they go straight in instead of waiting for the host.
+   *
+   * If the email is already registered (Zoom refuses a second registration
+   * on some accounts), the existing registrant's link is returned instead.
+   */
+  async addMeetingRegistrant(
+    meetingId: string,
+    registrant: { email: string; firstName: string; lastName?: string },
+  ): Promise<{
+    success: boolean;
+    data?: { joinUrl: string; registrantId?: string };
+    error?: string;
+  }> {
+    const id = encodeURIComponent(meetingId);
+    try {
+      const response = await axios.post(
+        `${this.baseUrl}/meetings/${id}/registrants`,
+        {
+          email: registrant.email,
+          first_name: registrant.firstName,
+          ...(registrant.lastName ? { last_name: registrant.lastName } : {}),
+        },
+        { headers: await this.getHeaders() },
+      );
+      if (response.data?.join_url) {
+        return {
+          success: true,
+          data: {
+            joinUrl: response.data.join_url,
+            registrantId: response.data.registrant_id ?? response.data.id,
+          },
+        };
+      }
+    } catch (error: any) {
+      this.logger.warn(
+        `Zoom registrant add failed for meeting ${meetingId}: ${error.response?.data?.message || error.message}`,
+      );
+    }
+
+    // Already registered, or the add didn't return a link: look it up.
+    try {
+      const wanted = registrant.email.trim().toLowerCase();
+      let nextPageToken = '';
+      for (let page = 0; page < 10; page++) {
+        const response = await axios.get(
+          `${this.baseUrl}/meetings/${id}/registrants`,
+          {
+            headers: await this.getHeaders(),
+            params: {
+              status: 'approved',
+              page_size: 300,
+              ...(nextPageToken ? { next_page_token: nextPageToken } : {}),
+            },
+          },
+        );
+        const match = (response.data?.registrants ?? []).find(
+          (r: any) => (r.email || '').trim().toLowerCase() === wanted,
+        );
+        if (match?.join_url) {
+          return {
+            success: true,
+            data: { joinUrl: match.join_url, registrantId: match.id },
+          };
+        }
+        nextPageToken = response.data?.next_page_token || '';
+        if (!nextPageToken) break;
+      }
+      return {
+        success: false,
+        error: 'Zoom did not return a registrant link for this email.',
+      };
+    } catch (error: any) {
+      this.logger.error(
+        `Zoom registrant lookup failed for meeting ${meetingId}: ${error.response?.data?.message || error.message}`,
+      );
+      return {
+        success: false,
+        error: error.response?.data?.message || error.message,
       };
     }
   }

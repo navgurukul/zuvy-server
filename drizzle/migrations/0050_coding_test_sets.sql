@@ -15,6 +15,14 @@
 -- Only adds tables and nullable columns; existing rows and queries are
 -- unaffected. Apply BEFORE deploying the code that uses it. Safe to run more
 -- than once.
+--
+-- Table names are unqualified: run it with search_path set to the app's schema
+-- and nothing else (SET search_path TO main;), or the new tables are created
+-- somewhere the app does not look. The last statement of 0051 checks this.
+
+-- Give up after 5 s if a table is busy, instead of making every request of
+-- the app wait behind this statement. Just run the file again then.
+SET lock_timeout = '5s';
 
 CREATE TABLE IF NOT EXISTS "zuvy_coding_test_sets" (
   "id" serial PRIMARY KEY NOT NULL,
@@ -87,3 +95,5 @@ ALTER TABLE "zuvy_test_cases_submission"
 
 ALTER TABLE "zuvy_test_cases_submission"
   ADD COLUMN IF NOT EXISTS "test_name" varchar(64);
+
+RESET lock_timeout;

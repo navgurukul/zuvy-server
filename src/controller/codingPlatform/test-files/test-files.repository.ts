@@ -78,28 +78,30 @@ export class TestFilesRepository {
     return rows[0] ?? null;
   }
 
-  /** The inline test that defines the signature: the one with the lowest id. */
-  async firstInlineTest(
+  /**
+   * A question's inline tests, oldest first (the first one gives the starter
+   * code its parameters). `excludeTestId` = a test about to be deleted.
+   */
+  async inlineTests(
     questionId: number,
     client: any = db,
     excludeTestId?: number,
-  ): Promise<{ inputs: unknown; expectedOutput: unknown } | null> {
+  ): Promise<{ id: number; inputs: unknown; expectedOutput: unknown }[]> {
     const where = excludeTestId
       ? and(
           eq(zuvyTestCases.questionId, questionId),
           sql`${zuvyTestCases.id} <> ${excludeTestId}`,
         )
       : eq(zuvyTestCases.questionId, questionId);
-    const rows = await client
+    return client
       .select({
+        id: zuvyTestCases.id,
         inputs: zuvyTestCases.inputs,
         expectedOutput: zuvyTestCases.expectedOutput,
       })
       .from(zuvyTestCases)
       .where(where)
-      .orderBy(asc(zuvyTestCases.id))
-      .limit(1);
-    return rows[0] ?? null;
+      .orderBy(asc(zuvyTestCases.id));
   }
 
   /** How many inline (JSONB) tests a question has. */

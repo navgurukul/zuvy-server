@@ -415,6 +415,7 @@ export class BootcampService {
           bootcampType: zuvyBootcampType.type,
           mentorshipEnabled: zuvyBootcampType.mentorshipEnabled,
           leaderboardEnabled: zuvyBootcampType.leaderboardEnabled,
+          viewMentorship: zuvyBootcampType.viewMentorship,
         })
         .from(zuvyBootcamps)
         .leftJoin(
@@ -611,11 +612,15 @@ export class BootcampService {
         ResourceList.submission.read,
         ResourceList.setting.read,
       ];
-      const grantedPermissions = await this.rbacService.getAllPermissions(
-        role,
-        targetPermissions,
-        orgId,
-      );
+      const [grantedPermissions, [bootcampType]] = await Promise.all([
+        this.rbacService.getAllPermissions(role, targetPermissions, orgId, id),
+        db
+          .select({ mentorshipEnabled: zuvyBootcampType.mentorshipEnabled })
+          .from(zuvyBootcampType)
+          .where(eq(zuvyBootcampType.bootcampId, id))
+          .limit(1),
+      ]);
+
       return [
         null,
         {
@@ -623,9 +628,8 @@ export class BootcampService {
           message: 'Bootcamp fetched successfully',
           code: 200,
           bootcamp: { ...bootcamp[0], ...res },
-
           leaderboardEnabled: (bootcamp[0] as any)?.leaderboardEnabled ?? false,
-
+          mentorshipEnabled: Boolean(bootcampType?.mentorshipEnabled),
           ...grantedPermissions,
         },
       ];
@@ -934,9 +938,11 @@ export class BootcampService {
           .from(zuvyCourseModules)
           .where(eq(zuvyCourseModules.bootcampId, id));
         for (const module of modules) {
+          // In this transaction, so a later failure rolls the module back too
           const moduleResult = await this.contentService.deleteModule(
             module.id,
             id,
+            tx,
           );
           if (
             Array.isArray(moduleResult) &&

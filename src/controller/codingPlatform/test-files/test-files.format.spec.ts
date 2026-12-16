@@ -6,8 +6,10 @@ import {
   findJsonError,
   hintSamples,
   inlineCase,
+  inlineValueProblem,
   javaInput,
   javaOutput,
+  judgedTestCase,
   jsonTypeProblem,
   mergeNumericHints,
   naturalCompare,
@@ -23,6 +25,7 @@ import {
   validateSignature,
 } from './test-files.format';
 import { generateCppTemplate } from '../../../helpers/cpp/generateCpp';
+import { generateTemplates } from '../../../helpers/index';
 
 const codeOf = (fn: () => unknown): string => {
   try {
@@ -540,6 +543,47 @@ describe('Java format', () => {
       javaOutput(canonicalOutput('["prem", "a\\"b"]', sig).text, sig),
     ).toBe(java.expected);
   });
+
+  // The Java starter code knows an object by its braces (parseJavaStrictFormat);
+  // without them an object reached the student's function as plain text.
+  it('keeps the braces of objects, at the top and inside arrays and objects', () => {
+    const object: Signature = {
+      inputs: [{ name: 'input1', type: 'jsonType' }],
+      output: 'jsonType',
+    };
+    expect(javaInput('{"nums":[1,1,2],"k":2}', object)).toBe(
+      '{"nums":[1,1,2],"k":2}',
+    );
+    expect(javaOutput('[{"id":1,"tag":"a"},{"id":2,"tag":"b"}]', object)).toBe(
+      '[{"id":1,"tag":a},{"id":2,"tag":b}]',
+    );
+    expect(
+      inlineCase(
+        {
+          inputs: [
+            {
+              parameterName: 'm',
+              parameterType: 'map',
+              parameterValue: { a: { b: 1 } },
+            },
+          ],
+          expectedOutput: { parameterType: 'object', parameterValue: {} },
+        },
+        96,
+      ),
+    ).toEqual({ stdin: '{"a":{"b":1}}', expected: '{}' });
+  });
+
+  it('gives the Java starter code a parser that reads the values inside an object', async () => {
+    const [, templates] = await generateTemplates(
+      'f',
+      [{ parameterName: 'input1', parameterType: 'jsonType' }],
+      'int',
+    );
+    const java = Buffer.from(templates.java.template, 'base64').toString();
+    // An array or object inside an object is parsed, not left as text.
+    expect(java).toContain('map.put(key, parseJavaStrictFormat(value));');
+  });
 });
 
 describe('inlineCase', () => {
@@ -579,6 +623,101 @@ describe('inlineCase', () => {
         71,
       ),
     ).toThrow('Unsupported input type: graph');
+  });
+});
+
+describe('inlineValueProblem', () => {
+  const one = { parameterType: 'int', parameterValue: 1 };
+  const test = (
+    type: string,
+    value: unknown,
+    expectedOutput: unknown = one,
+  ) => ({
+    inputs: [
+      { parameterName: 'x', parameterType: type, parameterValue: value },
+    ],
+    expectedOutput,
+  });
+
+  it.each([
+    ['int', 5],
+    ['int', '5'], // how the judge sends it is what counts
+    ['long', '9007199254740993'],
+    ['float', '1.5'],
+    ['bool', true],
+    ['bool', 'True'],
+    ['str', 'hello world'],
+    ['char', 'z'],
+    ['arrayOfnum', [1, 2.5]],
+    ['map', { a: 1 }],
+    ['jsonType', null],
+  ])('accepts %s %j', (type, value) => {
+    expect(inlineValueProblem(test(type, value))).toBeNull();
+  });
+
+  it.each([
+    ['int', 'abc', 'x should be a 32-bit integer (got "abc")'],
+    ['int', 2147483648, 'x should be a 32-bit integer (got "2147483648")'],
+    ['int', [1], 'x should be a 32-bit integer (got an array)'],
+    ['int', null, 'x should be a 32-bit integer (it is empty)'],
+    ['str', '', 'x should be a line of text (it is empty)'],
+    ['str', 'a\nb', 'x should be a line of text (it has more than one line)'],
+    ['char', 'ab', 'x should be a single character (got "ab")'],
+    [
+      'arrayOfnum',
+      [1, 'two'],
+      'x should be a JSON array of numbers (element 1 is the text "two")',
+    ],
+    ['map', undefined, 'x should be a JSON object (it is empty)'],
+    ['graph', 1, 'x has the unsupported type "graph"'],
+  ])('refuses %s %j', (type, value, problem) => {
+    expect(inlineValueProblem(test(type, value))).toBe(problem);
+  });
+
+  it('checks the expected output, where only text may span lines', () => {
+    const out = (type: string, value: unknown) =>
+      inlineValueProblem(
+        test('int', 1, { parameterType: type, parameterValue: value }),
+      );
+    expect(out('str', 'a\nb')).toBeNull();
+    expect(out('int', '1\n2')).toBe(
+      'the expected output should be a 32-bit integer (it has more than one line)',
+    );
+    expect(out('bool', 'yes')).toBe(
+      'the expected output should be true or false (got "yes")',
+    );
+    expect(inlineValueProblem({ inputs: [] })).toBe(
+      'the expected output has the unsupported type null',
+    );
+  });
+});
+
+describe('judgedTestCase', () => {
+  // What the pages of the current frontend read from a result's test case.
+  const readLikeTheFrontend = (testCases: any) => ({
+    inputs: testCases.inputs.map((input: any) => input.parameterValue),
+    expected: testCases.expectedOutput.parameterValue,
+    expectedType: testCases.expectedOutput.parameterType,
+  });
+
+  it('stands in for a deleted test case with what the result was judged with', () => {
+    const standIn = judgedTestCase({ stdIn: '5\n7', expectedOutput: '12' });
+    expect(standIn.id).toBeNull();
+    expect(readLikeTheFrontend(standIn)).toEqual({
+      inputs: ['5\n7'],
+      expected: '12',
+      expectedType: 'str',
+    });
+  });
+
+  it('is still readable for a result stored before inputs were kept', () => {
+    for (const old of [{}, { stdIn: null, expectedOutput: null }]) {
+      expect(readLikeTheFrontend(judgedTestCase(old))).toEqual({
+        inputs: [],
+        expected: '',
+        expectedType: 'str',
+      });
+    }
   });
 });
 

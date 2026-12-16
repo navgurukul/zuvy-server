@@ -141,13 +141,18 @@ export class ScheduleService {
 
     for (const booking of dueBookings) {
       if (!booking.zoomMeetingId) continue;
+      // Mentorship meetings are open (no registration or waiting room, join
+      // before host); this also moves bookings made with the older
+      // invited-only settings onto the open ones as they start.
       try {
-        await this.zoomService.reaffirmMeetingWaitingRoomSettings(
-          booking.zoomMeetingId,
-        );
+        const reaffirmed =
+          await this.zoomService.reaffirmMentorMeetingAccessSettings(
+            booking.zoomMeetingId,
+          );
+        if (!reaffirmed.success) throw new Error(reaffirmed.error);
       } catch (error: any) {
         this.logger.warn(
-          `Failed to reaffirm waiting room policy for mentor booking ${booking.id}: ${error.message}`,
+          `Failed to reaffirm open access for mentor booking ${booking.id}: ${error.message}`,
         );
       }
     }

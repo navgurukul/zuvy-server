@@ -16,6 +16,8 @@ import axios from 'axios';
 export const STATUS_ACCEPTED = 3;
 export const STATUS_COMPILATION_ERROR = 6;
 export const OUTPUT_LIMIT = 8 * 1024;
+// In KB. Judge0's own limit is 256 MB; Java needs about 258 MB to read a 5 MB test.
+export const MEMORY_LIMIT_KB = 512000;
 
 export interface JudgeCase {
   stdin: string;
@@ -173,6 +175,7 @@ export async function runOnJudge0(
           source_code: sourceCode,
           stdin: toBase64(judgeCase.stdin),
           expected_output: toBase64(judgeCase.expected),
+          memory_limit: MEMORY_LIMIT_KB,
         };
         // Judge0 limits the files a program writes (stdout too) to 1 MB unless told otherwise.
         if (expectedBytes > 900 * 1024) {

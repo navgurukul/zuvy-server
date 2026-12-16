@@ -666,7 +666,8 @@ public class Main {
       if (keyValue.length != 2) continue;
       String key = keyValue[0].trim().replaceAll("^['\\"]|['\\"]$", "");
       String value = keyValue[1].trim();
-      map.put(key, parseValue(value));
+      // An array or object inside an object is parsed too, not left as text.
+      map.put(key, parseJavaStrictFormat(value));
     }
     return map;
   }

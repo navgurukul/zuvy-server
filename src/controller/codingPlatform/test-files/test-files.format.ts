@@ -555,6 +555,88 @@ export function jsonTypeProblem(type: string, value: unknown): string | null {
   return bad < 0 ? null : `element ${bad} is ${describeValue(value[bad])}`;
 }
 
+/**
+ * Why the values of an inline test case don't fit their types, by the rules
+ * uploaded files follow, or null if they all do. A simple value is checked as
+ * the one line of text the judge sends for it (inlineCase), so 5 and "5" are
+ * both a valid int.
+ */
+export function inlineValueProblem(test: {
+  inputs?: unknown;
+  expectedOutput?: unknown;
+}): string | null {
+  const problemOf = (type: unknown, value: unknown, isOutput: boolean) => {
+    if (typeof type !== 'string' || !SUPPORTED_TYPES.includes(type)) {
+      return `has the unsupported type ${JSON.stringify(type ?? null)}`;
+    }
+    const wanted = `should be ${TYPE_LABELS[type]}`;
+    if (isJsonType(type)) {
+      const problem =
+        value === undefined ? 'it is empty' : jsonTypeProblem(type, value);
+      return problem ? `${wanted} (${problem})` : null;
+    }
+    if (value === undefined || value === null) return `${wanted} (it is empty)`;
+    if (typeof value === 'object') {
+      return `${wanted} (got ${describeValue(value)})`;
+    }
+    const text = String(value);
+    if (text.length === 0) return `${wanted} (it is empty)`;
+    // Inputs are sent one per line; only a text expected output may span lines.
+    if (/[\r\n]/.test(text) && !(isOutput && type === 'str')) {
+      return `${wanted} (it has more than one line)`;
+    }
+    return primitiveValue(type, text) === null
+      ? `${wanted} (got ${JSON.stringify(text.slice(0, 40))})`
+      : null;
+  };
+  for (const input of Array.isArray(test?.inputs) ? test.inputs : []) {
+    const problem = problemOf(
+      input?.parameterType,
+      input?.parameterValue,
+      false,
+    );
+    if (problem) return `${input?.parameterName ?? 'an input'} ${problem}`;
+  }
+  const output = test?.expectedOutput as any;
+  const problem = problemOf(
+    output?.parameterType,
+    output?.parameterValue,
+    true,
+  );
+  return problem ? `the expected output ${problem}` : null;
+}
+
+/**
+ * Stands in for the test case of a result whose inline test case was deleted
+ * since: the input and expected output it was judged with, in the shape of an
+ * inline test case. Pages that read `result.testCases.inputs` keep working
+ * (the frontend does so without a null check). `id` is null, and a result
+ * stored before inputs were kept gets no inputs and an empty expected output.
+ */
+export function judgedTestCase(result: {
+  stdIn?: string | null;
+  expectedOutput?: string | null;
+}) {
+  const stdIn = result.stdIn ?? null;
+  return {
+    id: null,
+    inputs:
+      stdIn === null
+        ? []
+        : [
+            {
+              parameterName: 'input',
+              parameterType: 'str',
+              parameterValue: stdIn,
+            },
+          ],
+    expectedOutput: {
+      parameterType: 'str',
+      parameterValue: result.expectedOutput ?? '',
+    },
+  };
+}
+
 function badValue(
   fileName: string,
   parameter: string,
@@ -772,15 +854,18 @@ export function canonicalOutput(
 
 // ---------------------------------------------------------------- per language
 
-/** Java's value format (moved here from CodingPlatformService, unchanged). */
+/**
+ * Java's value format: JSON with no quotes around text values. Objects keep
+ * their braces: the Java starter code's parser knows an object only by them
+ * (without them an object reached the student's function as plain text).
+ */
 export function formatForJavaStrict(jsData: any): any {
   if (Array.isArray(jsData)) {
     return `[${jsData.map((item) => formatForJavaStrict(item)).join(',')}]`;
   } else if (typeof jsData === 'object' && jsData !== null) {
-    if (Object.keys(jsData).length === 0) return `{}`;
-    return `${Object.entries(jsData)
+    return `{${Object.entries(jsData)
       .map(([key, value]) => `"${key}":${formatForJavaStrict(value)}`)
-      .join(',')}`;
+      .join(',')}}`;
   } else {
     return jsData;
   }

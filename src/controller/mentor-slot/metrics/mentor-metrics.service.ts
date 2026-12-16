@@ -4,7 +4,12 @@ import {
   zuvyMentorSlotBooking,
   zuvyMentorSlotAvailability,
 } from '../../../../drizzle/schema';
-import { and, eq, sql, gte, lte, inArray } from 'drizzle-orm';
+import { and, eq, ne, sql, gte, lte, inArray } from 'drizzle-orm';
+import {
+  MENTOR_ACTIVE_STATES,
+  ongoingCondition,
+  upcomingCondition,
+} from '../session/session-tabs';
 
 @Injectable()
 export class MentorMetricsService {
@@ -47,52 +52,24 @@ export class MentorMetricsService {
       organizationId,
     );
 
-    let filteredSlotIds: number[] = [];
-
     if (fromDate) {
-      const upperBound = filter === 'all' ? null : endOfToday;
-
-      const filteredSlots = await db
-        .select({
-          id: zuvyMentorSlotAvailability.id,
-        })
-        .from(zuvyMentorSlotAvailability)
-        .where(
-          upperBound
-            ? and(
-                gte(zuvyMentorSlotAvailability.slotStartDateTime, fromDate),
-                lte(zuvyMentorSlotAvailability.slotStartDateTime, upperBound),
-              )
-            : gte(zuvyMentorSlotAvailability.slotStartDateTime, fromDate),
-        );
-
-      filteredSlotIds = filteredSlots.map((slot) => slot.id);
-
-      if (filteredSlotIds.length === 0) {
-        return {
-          sessions: {
-            total: 0,
-            completed: 0,
-            cancelled: 0,
-            missed: 0,
-            completionRate: '0.00',
-            cancellationRate: '0.00',
-          },
-          ratings: {
-            averageRating: '0.00',
-            totalRatings: 0,
-          },
-          upcomingSessions: 0,
-          utilization: {
-            totalSlots: 0,
-            usedSlots: 0,
-            utilizationRate: '0.00',
-          },
-        };
-      }
-
+      // Sessions starting in the period (fromDate to the end of today).
+      // A subquery, so an empty period still returns the full response
+      // shape (it used to return a different one) and the period's slot ids
+      // stay in the database instead of being loaded here.
       sessionConditions.push(
-        inArray(zuvyMentorSlotBooking.slotAvailabilityId, filteredSlotIds),
+        inArray(
+          zuvyMentorSlotBooking.slotAvailabilityId,
+          db
+            .select({ id: zuvyMentorSlotAvailability.id })
+            .from(zuvyMentorSlotAvailability)
+            .where(
+              and(
+                gte(zuvyMentorSlotAvailability.slotStartDateTime, fromDate),
+                lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday),
+              ),
+            ),
+        ),
       );
     }
 
@@ -147,61 +124,51 @@ export class MentorMetricsService {
        UPCOMING SESSIONS
     ========================================================== */
 
-    const upcomingSlots = await db
+    // Deliberately NOT reusing sessionConditions here: its optional last
+    // entry (inArray on filteredSlotIds, pushed above when fromDate is set)
+    // scopes to the PAST 30d/3m window for the completed/cancelled/missed
+    // counts, and "upcoming" is in the future. Only the mentor/org scoping
+    // applies (see MDA-12).
+    //
+    // The same as the Sessions tabs: upcoming = not started yet, ongoing =
+    // started and not ended (happening now). With a 30d/3m period, upcoming
+    // still counts only sessions starting by the end of today (unchanged);
+    // ongoing is always "now".
+    const upcomingSql =
+      filter === 'all'
+        ? upcomingCondition(now, MENTOR_ACTIVE_STATES)
+        : and(
+            upcomingCondition(now, MENTOR_ACTIVE_STATES),
+            lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday),
+          );
+
+    const [upcoming] = await db
       .select({
-        id: zuvyMentorSlotAvailability.id,
+        upcomingCount: sql<number>`COUNT(*) FILTER (WHERE ${upcomingSql})`,
+        ongoingCount: sql<number>`COUNT(*) FILTER (WHERE ${ongoingCondition(now, MENTOR_ACTIVE_STATES)})`,
       })
-      .from(zuvyMentorSlotAvailability)
-      .where(
-        filter === 'all'
-          ? gte(zuvyMentorSlotAvailability.slotStartDateTime, now)
-          : and(
-              gte(zuvyMentorSlotAvailability.slotStartDateTime, now),
-              lte(zuvyMentorSlotAvailability.slotStartDateTime, endOfToday),
-            ),
-      );
+      .from(zuvyMentorSlotBooking)
+      .innerJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotAvailability.id,
+          zuvyMentorSlotBooking.slotAvailabilityId,
+        ),
+      )
+      .where(and(...this.mentorScopeConditions(mentorUserId, organizationId)));
 
-    const upcomingSlotIds = upcomingSlots.map((slot) => slot.id);
-
-    let upcomingCount = 0;
-
-    if (upcomingSlotIds.length > 0) {
-      // Deliberately NOT reusing sessionConditions here: its optional last
-      // entry (inArray on filteredSlotIds, pushed above when fromDate is
-      // set) scopes to the PAST 30d/3m window for the completed/cancelled/
-      // missed counts — combined with upcomingSlotIds (a FUTURE window) the
-      // intersection is always empty. Only the mentor/org scoping applies
-      // to "upcoming", so it's rebuilt explicitly instead of filtering
-      // sessionConditions by shape (the previous `typeof c === 'object'`
-      // check matched every condition, including mentorUserId/organizationId,
-      // and silently turned this into an unscoped, platform-wide count
-      // whenever fromDate was set — see MDA-12).
-      const upcomingConditions = this.mentorScopeConditions(
-        mentorUserId,
-        organizationId,
-      );
-
-      const [upcoming] = await db
-        .select({
-          upcomingCount: sql<number>`COUNT(*)`,
-        })
-        .from(zuvyMentorSlotBooking)
-        .where(
-          and(
-            ...upcomingConditions,
-            eq(zuvyMentorSlotBooking.sessionLifecycleState, 'SCHEDULED'),
-            inArray(zuvyMentorSlotBooking.slotAvailabilityId, upcomingSlotIds),
-          ),
-        );
-
-      upcomingCount = Number(upcoming?.upcomingCount || 0);
-    }
+    const upcomingCount = Number(upcoming?.upcomingCount || 0);
+    const ongoingCount = Number(upcoming?.ongoingCount || 0);
 
     /* ==========================================================
        SLOT UTILIZATION
     ========================================================== */
 
-    const utilizationConditions: any[] = [];
+    // A removed slot (kept only for its cancelled bookings) isn't offered
+    // time, so it doesn't count towards the mentor's slots.
+    const utilizationConditions: any[] = [
+      ne(zuvyMentorSlotAvailability.status, 'removed'),
+    ];
 
     if (fromDate) {
       utilizationConditions.push(
@@ -251,6 +218,7 @@ export class MentorMetricsService {
         cancelled,
         missed,
         upcoming: upcomingCount,
+        ongoing: ongoingCount,
         completionRate: completionRate.toFixed(2),
         cancellationRate: cancellationRate.toFixed(2),
       },

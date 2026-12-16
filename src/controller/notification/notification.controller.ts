@@ -36,9 +36,13 @@ export class NotificationController {
 
   @Post(':notificationId/read')
   async markAsRead(
+    @Req() req,
     @Param('notificationId', ParseIntPipe)
     notificationId: number,
   ) {
-    return this.notificationService.markAsRead(notificationId);
+    return this.notificationService.markAsRead(
+      notificationId,
+      BigInt(req.user[0].id),
+    );
   }
 }

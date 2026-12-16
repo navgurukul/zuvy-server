@@ -227,6 +227,16 @@ describe('runOnJudge0', () => {
     expect(calls.creates[0][0].max_file_size).toBe(2624);
   });
 
+  // Measured on the hosted judge: Java needs about 258 MB to read a 5 MB test,
+  // and Judge0's own limit of 256 MB killed it ("Runtime Error (NZEC)").
+  it('gives every run 512 MB of memory', async () => {
+    const { http, calls } = fakeJudge0();
+    await runOnJudge0(http, 'src', 96, cases(2), options);
+    expect(calls.creates[0].map((s: any) => s.memory_limit)).toEqual([
+      512000, 512000,
+    ]);
+  });
+
   it('times out with the usual message', async () => {
     const { http } = fakeJudge0();
     await expect(

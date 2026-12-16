@@ -13,6 +13,25 @@ export type AttendanceOutcome =
 // (e.g. clicking the link by mistake and leaving straight away).
 export const MIN_ATTENDED_SECONDS = 60;
 
+// Last name admins get when they join a mentor session as a registrant, so the
+// mentor can see who it is and attendance can leave them out.
+export const ADMIN_ZOOM_NAME_SUFFIX = '(Zuvy admin)';
+
+/** People in the meeting who are neither the mentor nor the student (admins watching). */
+export interface AttendanceIgnore {
+  /** Emails to leave out (lower case): the org's admins, never the student. */
+  emails?: Iterable<string>;
+}
+
+const isIgnored = (
+  p: { name?: string | null; user_email?: string | null },
+  ignored: Set<string>,
+) => {
+  const email = (p.user_email ?? '').trim().toLowerCase();
+  if (email && ignored.has(email)) return true;
+  return (p.name ?? '').trim().endsWith(ADMIN_ZOOM_NAME_SUFFIX);
+};
+
 // Zoom lists a meeting under its past instances only once it has ended, and
 // the participant report can lag behind that. A meeting with no past
 // instance this long after its slot ended never ran.
@@ -64,16 +83,29 @@ export type AttendanceDecision =
  * Zoom email matches the mentor's account (they start the meeting signed in as
  * the host). A mentor session is one-to-one, so anyone else is the student —
  * students often join as guests with no email, so their email isn't required
- * to match. Overlapping connections (rejoining, a second device) are merged so
- * they aren't counted twice.
+ * to match. Admins who joined to watch (their email is in `ignore.emails`, or
+ * they joined as "<name> (Zuvy admin)") are left out, so an admin in the
+ * meeting never counts as the student. Overlapping connections (rejoining, a
+ * second device) are merged so they aren't counted twice.
  */
 export function attendedSecondsByRole(
   participants: ZoomParticipant[],
   mentorEmail: string,
+  ignore: AttendanceIgnore = {},
 ): { mentorSeconds: number; studentSeconds: number } {
   const mentor = mentorEmail.trim().toLowerCase();
+  const ignored = new Set(
+    [...(ignore.emails ?? [])]
+      .map((e) => (e || '').trim().toLowerCase())
+      .filter((e) => e && e !== mentor),
+  );
   const connections = participants
     .filter((p) => p.join_time && p.leave_time)
+    .filter(
+      (p) =>
+        (p.user_email ?? '').trim().toLowerCase() === mentor ||
+        !isIgnored(p, ignored),
+    )
     .map((p) => ({
       key:
         (p.user_email ?? '').trim().toLowerCase() === mentor
@@ -111,6 +143,8 @@ export function decideAttendance(input: {
   instanceCount: number;
   participants: ZoomParticipant[];
   mentorEmail: string | null | undefined;
+  /** Admins in the meeting to leave out (see attendedSecondsByRole). */
+  ignore?: AttendanceIgnore;
   // Only consulted when instanceCount is 0.
   meetingState: MeetingState;
   slotEnd: Date;
@@ -160,6 +194,7 @@ export function decideAttendance(input: {
   const { mentorSeconds, studentSeconds } = attendedSecondsByRole(
     input.participants,
     input.mentorEmail,
+    input.ignore,
   );
   return {
     kind: 'record',
