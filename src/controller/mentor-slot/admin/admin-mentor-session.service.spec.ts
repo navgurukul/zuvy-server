@@ -20,6 +20,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  NotFoundException,
 } from '@nestjs/common';
 import { AdminMentorSessionService } from './admin-mentor-session.service';
 
@@ -766,6 +767,109 @@ describe('AdminMentorSessionService', () => {
       await expect(svc.cancelSession(orgAdmin, 1, REASON)).rejects.toThrow(
         ConflictException,
       );
+    });
+  });
+
+  describe('answerReschedule (admin answers for the mentor)', () => {
+    const orgAdmin = { id: 7, roles: ['admin'], orgId: 1 };
+    const superAdmin = { id: 8, roles: ['super_admin'], orgId: null };
+    let acceptReschedule: jest.Mock;
+    let declineReschedule: jest.Mock;
+    let svc: AdminMentorSessionService;
+
+    const booking = (orgId = 1, bootcampId: number | null = 5) => ({
+      organizationId: orgId,
+      bootcampId,
+      studentName: 'Pooja',
+      slotStart: new Date('2026-12-20T05:00:00Z'),
+      slotEnd: new Date('2026-12-20T05:30:00Z'),
+      proposedStart: new Date('2026-12-22T05:00:00Z'),
+      proposedEnd: new Date('2026-12-22T05:30:00Z'),
+    });
+    // booking lookup, course-in-org lookup, mentorship-enabled lookup
+    const queue = (b: any, mentorshipOn = true) => {
+      selectResults.length = 0;
+      selectResults.push([b], [{ id: 5 }], mentorshipOn ? [{ id: 1 }] : []);
+    };
+
+    beforeEach(() => {
+      acceptReschedule = jest
+        .fn()
+        .mockResolvedValue({ message: 'Reschedule accepted successfully.' });
+      declineReschedule = jest
+        .fn()
+        .mockResolvedValue({ message: 'Reschedule declined.' });
+      svc = new AdminMentorSessionService(
+        { acceptReschedule, declineReschedule } as any,
+        {} as any,
+        {} as any,
+      );
+    });
+
+    it('accepts with no mentor check and tells both sides it was the Zuvy team', async () => {
+      queue(booking());
+      const out = await svc.answerReschedule(orgAdmin, 5, 1, 'accept');
+      expect(acceptReschedule).toHaveBeenCalledWith(1, undefined, undefined, {
+        studentMessage:
+          'The Zuvy team accepted your reschedule request. New session: 22 Dec 2026, 10:30 am - 11:00 am IST.',
+        mentorMessage:
+          "The Zuvy team accepted Pooja's reschedule request. The session moved to 22 Dec 2026, 10:30 am - 11:00 am IST.",
+      });
+      expect(out).toMatchObject({
+        bookingId: 1,
+        organizationId: 1,
+        decision: 'accept',
+        answeredBy: 'admin',
+      });
+    });
+
+    it('declines and keeps the original time in the messages', async () => {
+      queue(booking());
+      await svc.answerReschedule(orgAdmin, 5, 1, 'decline');
+      expect(declineReschedule.mock.calls[0][3].studentMessage).toBe(
+        'The Zuvy team declined your reschedule request. Your session stays on 20 Dec 2026, 10:30 am - 11:00 am IST.',
+      );
+      expect(acceptReschedule).not.toHaveBeenCalled();
+    });
+
+    it('lets a super admin answer in any organisation', async () => {
+      queue(booking(42));
+      await svc.answerReschedule(superAdmin, 5, 1, 'accept');
+      expect(acceptReschedule).toHaveBeenCalled();
+    });
+
+    it.each([['instructor'], ['ops']])('gives 403 to %s', async (role) => {
+      await expect(
+        svc.answerReschedule(
+          { id: 1, roles: [role], orgId: 1 },
+          5,
+          1,
+          'accept',
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(acceptReschedule).not.toHaveBeenCalled();
+    });
+
+    it('gives 403 for another organisation', async () => {
+      queue(booking(2));
+      await expect(
+        svc.answerReschedule(orgAdmin, 5, 1, 'accept'),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('gives 403 when mentorship is off for the course', async () => {
+      queue(booking(), false);
+      await expect(
+        svc.answerReschedule(orgAdmin, 5, 1, 'decline'),
+      ).rejects.toThrow(ForbiddenException);
+      expect(declineReschedule).not.toHaveBeenCalled();
+    });
+
+    it('gives 404 for a booking of another course', async () => {
+      queue(booking(1, 6));
+      await expect(
+        svc.answerReschedule(orgAdmin, 5, 1, 'accept'),
+      ).rejects.toThrow(NotFoundException);
     });
   });
 });

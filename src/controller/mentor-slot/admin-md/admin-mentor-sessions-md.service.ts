@@ -86,6 +86,15 @@ const sessionColumns = {
   lifecycleState: zuvyMentorSlotBooking.sessionLifecycleState,
   rescheduleStatus: zuvyMentorSlotBooking.rescheduleStatus,
   rescheduleRequestedAt: zuvyMentorSlotBooking.rescheduleRequestedAt,
+  rescheduleReason: zuvyMentorSlotBooking.rescheduleReason,
+  // The slot a pending request proposes, by subquery so the queries using
+  // sessionColumns need no extra join.
+  rescheduleProposedStart: sql<
+    Date | string | null
+  >`(SELECT ps.slot_start_date_time FROM ${zuvyMentorSlotAvailability} ps WHERE ps.id = ${zuvyMentorSlotBooking.rescheduleProposedSlotId})`,
+  rescheduleProposedEnd: sql<
+    Date | string | null
+  >`(SELECT ps.slot_end_date_time FROM ${zuvyMentorSlotAvailability} ps WHERE ps.id = ${zuvyMentorSlotBooking.rescheduleProposedSlotId})`,
   // Participant join URL. The host start URL (zoomStartUrl) is never sent.
   meetingLink: zuvyMentorSlotBooking.meetingLink,
   // First join times from the Zoom join events, kept on the booking.
@@ -1308,6 +1317,16 @@ export class AdminMentorSessionsService {
       status: row.status,
       lifecycleState: row.lifecycleState,
       rescheduleStatus: row.rescheduleStatus,
+      // Only while the request waits for an answer (Action needed).
+      reschedule:
+        row.rescheduleStatus === 'pending'
+          ? {
+              requestedAt: row.rescheduleRequestedAt ?? null,
+              reason: row.rescheduleReason ?? null,
+              proposedStart: toDate(row.rescheduleProposedStart),
+              proposedEnd: toDate(row.rescheduleProposedEnd),
+            }
+          : null,
       meetingLink: joinLink(row.meetingLink),
       // First join and last leave from the Zoom events; leave is null while
       // the person is still in the call.

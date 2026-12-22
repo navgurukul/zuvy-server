@@ -2649,6 +2649,9 @@ export class MentorSlotService {
     bookingId: number,
     mentorUserId?: number,
     organizationId?: number,
+    // Set when the Zuvy team (admin / super admin) answers instead of the
+    // mentor: the alert lines to send the student and the mentor.
+    teamAnswer?: { studentMessage: string; mentorMessage: string },
   ) {
     await this.syncZoomLicenseState();
 
@@ -2894,12 +2897,25 @@ export class MentorSlotService {
           userId: booking.studentUserId,
           type: NotificationType.RESCHEDULE_ACCEPTED,
           title: 'Reschedule accepted',
-          message: '',
+          message: teamAnswer?.studentMessage ?? '',
           referenceId: bookingId,
           referenceType: 'booking',
         },
         trx,
       );
+      if (teamAnswer) {
+        await this.notificationService.createNotification(
+          {
+            userId: booking.mentorUserId,
+            type: NotificationType.RESCHEDULE_ACCEPTED,
+            title: 'Reschedule accepted',
+            message: teamAnswer.mentorMessage,
+            referenceId: bookingId,
+            referenceType: 'booking',
+          },
+          trx,
+        );
+      }
 
       externalUpdate = {
         isZoomMeet: booking.isZoomMeet,
@@ -2964,6 +2980,9 @@ export class MentorSlotService {
     bookingId: number,
     mentorUserId?: number,
     organizationId?: number,
+    // Set when the Zuvy team (admin / super admin) answers instead of the
+    // mentor: the alert lines to send the student and the mentor.
+    teamAnswer?: { studentMessage: string; mentorMessage: string },
   ) {
     await this.syncZoomLicenseState();
 
@@ -3016,12 +3035,25 @@ export class MentorSlotService {
           userId: booking.studentUserId,
           type: NotificationType.RESCHEDULE_DECLINED,
           title: 'Reschedule declined',
-          message: '',
+          message: teamAnswer?.studentMessage ?? '',
           referenceId: bookingId,
           referenceType: 'booking',
         },
         trx,
       );
+      if (teamAnswer) {
+        await this.notificationService.createNotification(
+          {
+            userId: booking.mentorUserId,
+            type: NotificationType.RESCHEDULE_DECLINED,
+            title: 'Reschedule declined',
+            message: teamAnswer.mentorMessage,
+            referenceId: bookingId,
+            referenceType: 'booking',
+          },
+          trx,
+        );
+      }
     });
 
     return { message: 'Reschedule declined.' };

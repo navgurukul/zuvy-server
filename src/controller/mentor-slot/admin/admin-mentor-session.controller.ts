@@ -10,6 +10,7 @@ import {
   Req,
   Res,
   UseGuards,
+  UseInterceptors,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
@@ -31,6 +32,8 @@ import { ExportSessionsQueryDto } from './dto/export-sessions.dto';
 import { SessionsListQueryDto } from './dto/sessions-list.dto';
 import type { Response } from 'express';
 import { CSV_CONTENT_TYPE, attachmentHeader, toCsv } from './export-csv.util';
+import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
+import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-action.interceptor';
 
 // Do NOT add @SkipOrgCheck() here: orgId must always go through the org guard.
 @ApiTags('Admin Mentor Sessions')
@@ -134,6 +137,7 @@ export class AdminMentorSessionController {
       query.orgId,
       query.bootcampId,
       query.summary === true,
+      query.needsAttention === true,
     );
   }
 
@@ -167,6 +171,7 @@ export class AdminMentorSessionController {
       query.orgId,
       bootcampId,
       query.summary === true,
+      query.needsAttention === true,
     );
   }
 
@@ -307,5 +312,109 @@ export class AdminMentorSessionController {
   ) {
     const user = Array.isArray(req.user) ? req.user[0] : req.user;
     return this.service.cancelSession(user, bookingId, dto, bootcampId);
+  }
+
+  @Post('courses/:bootcampId/:bookingId/reschedule/accept')
+  @HttpCode(200)
+  @UseInterceptors(TrackActionInterceptor)
+  @TrackAction({
+    action: 'accept_reschedule',
+    resourceType: 'mentor_dashboard',
+    displayType: 'the mentor session reschedule request of',
+    permissionName: 'editMentorDashboard',
+    getResourceName: (result) =>
+      `${result?.studentName ?? 'a student'} (booking ${result?.bookingId})`,
+  })
+  @ApiOperation({
+    summary:
+      'Accept a student’s pending reschedule request in place of the mentor (Admin / Super Admin). Same rules as the mentor’s answer; the student and the mentor are told the Zuvy team accepted it, and the audit log records who did it.',
+  })
+  @ApiParam({ name: 'bootcampId', type: Number, description: 'Course ID' })
+  @ApiParam({ name: 'bookingId', type: Number, description: 'Booking ID' })
+  @ApiResponse({ status: 200, description: 'Reschedule accepted' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'No pending request, booking cancelled, or too late (the original or proposed time has passed)',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Not an admin, booking in another organisation, or mentorship off for the course',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Booking not found or not in this course',
+  })
+  async acceptRescheduleForMentor(
+    @Req() req,
+    @Param('bootcampId', ParseIntPipe) bootcampId: number,
+    @Param('bookingId', ParseIntPipe) bookingId: number,
+  ) {
+    const user = Array.isArray(req.user) ? req.user[0] : req.user;
+    const result = await this.service.answerReschedule(
+      user,
+      bootcampId,
+      bookingId,
+      'accept',
+    );
+    // The audit log falls back to ?orgId= when the token has none (super
+    // admin); give it the booking's org so the entry shows on that org's log.
+    req.query.orgId ??= String(result.organizationId);
+    // Audit log line: "<admin> accepted the mentor session reschedule request
+    // of "<student> (booking N)" on behalf of the mentor".
+    return { ...result, descriptionSuffix: 'on behalf of the mentor' };
+  }
+
+  @Post('courses/:bootcampId/:bookingId/reschedule/decline')
+  @HttpCode(200)
+  @UseInterceptors(TrackActionInterceptor)
+  @TrackAction({
+    action: 'decline_reschedule',
+    resourceType: 'mentor_dashboard',
+    displayType: 'the mentor session reschedule request of',
+    permissionName: 'editMentorDashboard',
+    getResourceName: (result) =>
+      `${result?.studentName ?? 'a student'} (booking ${result?.bookingId})`,
+  })
+  @ApiOperation({
+    summary:
+      'Decline a student’s pending reschedule request in place of the mentor (Admin / Super Admin). Same rules as the mentor’s answer; the student and the mentor are told the Zuvy team declined it, and the audit log records who did it.',
+  })
+  @ApiParam({ name: 'bootcampId', type: Number, description: 'Course ID' })
+  @ApiParam({ name: 'bookingId', type: Number, description: 'Booking ID' })
+  @ApiResponse({ status: 200, description: 'Reschedule declined' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'No pending request, booking cancelled, or too late (the original or proposed time has passed)',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Not an admin, booking in another organisation, or mentorship off for the course',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Booking not found or not in this course',
+  })
+  async declineRescheduleForMentor(
+    @Req() req,
+    @Param('bootcampId', ParseIntPipe) bootcampId: number,
+    @Param('bookingId', ParseIntPipe) bookingId: number,
+  ) {
+    const user = Array.isArray(req.user) ? req.user[0] : req.user;
+    const result = await this.service.answerReschedule(
+      user,
+      bootcampId,
+      bookingId,
+      'decline',
+    );
+    // The audit log falls back to ?orgId= when the token has none (super
+    // admin); give it the booking's org so the entry shows on that org's log.
+    req.query.orgId ??= String(result.organizationId);
+    // Audit log line: "<admin> accepted the mentor session reschedule request
+    // of "<student> (booking N)" on behalf of the mentor".
+    return { ...result, descriptionSuffix: 'on behalf of the mentor' };
   }
 }
