@@ -222,6 +222,8 @@ export class AdminMentorSessionService {
     orgId: number,
     bootcampId?: number,
     summaryOnly = false,
+    // Only the sessions that need attention (the count stays the full count).
+    needsAttentionOnly = false,
   ) {
     if (bootcampId) {
       // One course (the course Mentorship tab): admins, or Ops when the
@@ -372,11 +374,14 @@ export class AdminMentorSessionService {
       };
     }
 
+    const listed = needsAttentionOnly
+      ? sessions.filter((s) => s.needsAttention)
+      : sessions;
     return {
       serverTime: now.toISOString(),
-      total: sessions.length,
+      total: listed.length,
       needsAttentionCount,
-      sessions,
+      sessions: listed,
     };
   }
 
@@ -677,6 +682,125 @@ export class AdminMentorSessionService {
       askedBy,
       reason,
       creditReturned: true,
+    };
+  }
+
+  /**
+   * An admin or super admin accepts or declines a student's pending
+   * reschedule request in place of the mentor (decision, 17 Dec 2026). The
+   * same rules as the mentor's answer apply; the student and the mentor are
+   * both told it was the Zuvy team. Who did it is in the audit log
+   * (TrackAction on the controller).
+   */
+  async answerReschedule(
+    user: RequestUser,
+    bootcampId: number,
+    bookingId: number,
+    decision: 'accept' | 'decline',
+  ) {
+    this.assertIsAdmin(user, 'answer reschedule requests');
+
+    const studentUser = alias(users, 'student_user');
+    const proposedSlot = alias(zuvyMentorSlotAvailability, 'proposed_slot');
+    const [session] = await db
+      .select({
+        organizationId: zuvyMentorSlotBooking.organizationId,
+        bootcampId: sql<
+          number | null
+        >`COALESCE(${zuvyMentorSlotBooking.bootcampId}, ${zuvyMentorSlotManagement.bootcampId})`,
+        studentName: studentUser.name,
+        slotStart: zuvyMentorSlotAvailability.slotStartDateTime,
+        slotEnd: zuvyMentorSlotAvailability.slotEndDateTime,
+        proposedStart: proposedSlot.slotStartDateTime,
+        proposedEnd: proposedSlot.slotEndDateTime,
+      })
+      .from(zuvyMentorSlotBooking)
+      .innerJoin(
+        zuvyMentorSlotAvailability,
+        eq(
+          zuvyMentorSlotBooking.slotAvailabilityId,
+          zuvyMentorSlotAvailability.id,
+        ),
+      )
+      .innerJoin(
+        zuvyMentorSlotManagement,
+        eq(
+          zuvyMentorSlotAvailability.mentorSlotManagementId,
+          zuvyMentorSlotManagement.id,
+        ),
+      )
+      .leftJoin(
+        proposedSlot,
+        eq(zuvyMentorSlotBooking.rescheduleProposedSlotId, proposedSlot.id),
+      )
+      .leftJoin(
+        studentUser,
+        eq(zuvyMentorSlotBooking.studentUserId, studentUser.id),
+      )
+      .where(eq(zuvyMentorSlotBooking.id, bookingId))
+      .limit(1);
+
+    if (!session) throw new NotFoundException('Booking not found.');
+    this.assertCanActOnOrg(
+      user,
+      session.organizationId,
+      'You can only answer reschedule requests of your own organisation.',
+    );
+    await this.assertCourseHasMentorship(session.organizationId, bootcampId);
+    if (!session.bootcampId || Number(session.bootcampId) !== bootcampId) {
+      throw new NotFoundException(
+        'Booking does not belong to the selected course.',
+      );
+    }
+
+    // The service re-checks everything on the locked row (still pending, not
+    // cancelled, in time); these lines are only used if it succeeds.
+    const student = session.studentName || 'the student';
+    const oldTime = formatSessionTime(
+      new Date(session.slotStart),
+      new Date(session.slotEnd),
+    );
+    const newTime =
+      session.proposedStart && session.proposedEnd
+        ? formatSessionTime(
+            new Date(session.proposedStart),
+            new Date(session.proposedEnd),
+          )
+        : null;
+
+    const result =
+      decision === 'accept'
+        ? await this.mentorSlotService.acceptReschedule(
+            bookingId,
+            undefined,
+            undefined,
+            {
+              studentMessage: `The Zuvy team accepted your reschedule request. New session: ${newTime}.`,
+              mentorMessage: `The Zuvy team accepted ${student}'s reschedule request. The session moved to ${newTime}.`,
+            },
+          )
+        : await this.mentorSlotService.declineReschedule(
+            bookingId,
+            undefined,
+            undefined,
+            {
+              studentMessage: `The Zuvy team declined your reschedule request. Your session stays on ${oldTime}.`,
+              mentorMessage: `The Zuvy team declined ${student}'s reschedule request. The session stays on ${oldTime}.`,
+            },
+          );
+
+    this.logger.log(
+      `Admin ${user.id} ${decision === 'accept' ? 'accepted' : 'declined'} the reschedule of mentor booking ${bookingId} (org ${session.organizationId})`,
+    );
+
+    return {
+      ...result,
+      bookingId,
+      bootcampId,
+      organizationId: session.organizationId,
+      studentName: session.studentName,
+      decision,
+      answeredBy: 'admin',
     };
   }
 

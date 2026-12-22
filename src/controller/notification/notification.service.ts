@@ -203,13 +203,16 @@ export class NotificationService {
           message = rescheduleRequestListMessage(message, studentName);
           break;
 
+        // A stored line (the Zuvy team answered for the mentor) is kept as is.
         case NotificationType.RESCHEDULE_ACCEPTED:
+          if (notification.message) break;
           message = sessionTime
             ? `Your reschedule request has been accepted. New session: ${sessionTime}.`
             : message;
           break;
 
         case NotificationType.RESCHEDULE_DECLINED:
+          if (notification.message) break;
           message = mentorName
             ? `${mentorName} declined your reschedule request.`
             : message;
