@@ -41,6 +41,10 @@ import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-actio
 import { get } from 'http';
 import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 import { SkipOrgCheck } from 'src/rbac/decorators/skip-org-check.decorator';
+import {
+  AllowLearners,
+  RequirePermissions,
+} from 'src/rbac/decorators/require-permissions.decorator';
 
 @Controller('bootcamp')
 @ApiTags('bootcamp')
@@ -57,6 +61,8 @@ import { SkipOrgCheck } from 'src/rbac/decorators/skip-org-check.decorator';
 export class BootcampController {
   constructor(private bootcampService: BootcampService) {}
 
+  @RequirePermissions('viewCourse')
+  @AllowLearners()
   @Get('/all/:orgId')
   //
   @ApiOperation({ summary: 'Get all bootcamps' })
@@ -120,6 +126,8 @@ export class BootcampController {
   }
 
   @SkipOrgCheck()
+  @RequirePermissions('viewBootcamp')
+  @AllowLearners()
   @Get('/:id')
   @ApiOperation({ summary: 'Get the bootcamp by id' })
   @ApiQuery({
@@ -148,6 +156,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('createCourse')
   @Post('/')
   @ApiOperation({ summary: 'Create the new bootcamp' })
   @ApiBearerAuth('JWT-auth')
@@ -167,6 +176,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('editCourse')
   @Put('/bootcampSetting/:bootcampId')
   @ApiOperation({ summary: 'Update the bootcamp setting' })
   @ApiBearerAuth('JWT-auth')
@@ -200,6 +210,8 @@ export class BootcampController {
   }
 
   @SkipOrgCheck()
+  @RequirePermissions('viewSetting')
+  @AllowLearners()
   @Get('bootcampSetting/:id')
   @ApiOperation({ summary: 'Get the bootcamp setting by id' })
   @ApiBearerAuth('JWT-auth')
@@ -220,6 +232,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('editBootcamp')
   @Put('/:id/:orgId')
   @ApiOperation({ summary: 'Update the bootcamp' })
   @ApiBearerAuth('JWT-auth')
@@ -248,6 +261,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('deleteCourse')
   @Delete('/:id')
   @ApiOperation({ summary: 'Delete the bootcamp' })
   @ApiBearerAuth('JWT-auth')
@@ -267,6 +281,8 @@ export class BootcampController {
   }
 
   @SkipOrgCheck()
+  @RequirePermissions('viewBatch')
+  @AllowLearners()
   @Get('/batches/:bootcamp_id')
   @ApiOperation({ summary: 'Get the batches by bootcamp_id' })
   @ApiQuery({
@@ -305,6 +321,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('viewBatch')
   @Get('/searchBatch/:bootcamp_id')
   @ApiOperation({ summary: 'Get the batches by name by bootcamp id' })
   @ApiQuery({
@@ -333,6 +350,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('editStudent')
   @Patch('updateUserDetails/:userId')
   @ApiOperation({ summary: 'Update user name and mail Id by userId' })
   @ApiBearerAuth('JWT-auth')
@@ -358,6 +376,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('editBootcamp')
   @Patch('/:id/:orgId')
   @ApiOperation({ summary: 'Update the bootcamp partially' })
   @ApiBearerAuth('JWT-auth')
@@ -386,6 +405,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('createStudent')
   @Post('/students/:bootcamp_id')
   @ApiOperation({ summary: 'Add the student to the bootcamp' })
   @ApiQuery({
@@ -433,6 +453,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('viewStudent')
   @Get('/students/:bootcamp_id')
   @ApiOperation({ summary: 'Get the students by bootcamp_id' })
   @ApiQuery({
@@ -609,6 +630,8 @@ export class BootcampController {
   }
 
   @SkipOrgCheck()
+  @RequirePermissions('viewStudent')
+  @AllowLearners()
   @Get('/:user_id/progress')
   @ApiOperation({ summary: 'Get the progress of students in a bootcamp' })
   @ApiQuery({
@@ -632,6 +655,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('editStudent')
   @Post('/:bootcamp_id/attendance/:session_id/mark')
   @ApiOperation({
     summary: 'Mark or update student attendance for a specific session',
@@ -672,6 +696,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('editStudent')
   @Post('/attendance/mark')
   @ApiOperation({ summary: 'Mark attendance for a session (admin)' })
   @ApiBearerAuth('JWT-auth')
@@ -694,6 +719,7 @@ export class BootcampController {
     return res;
   }
 
+  @RequirePermissions('editStudent')
   @Post('/process-attendance')
   @ApiOperation({
     summary: 'Process attendance records and update attendance counts',

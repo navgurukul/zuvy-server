@@ -37,6 +37,10 @@ import { ErrorResponse, SuccessResponse } from 'src/errorHandler/handler';
 import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
 import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-action.interceptor';
 import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
+import {
+  AllowLearners,
+  RequirePermissions,
+} from 'src/rbac/decorators/require-permissions.decorator';
 @Controller('admin')
 @ApiTags('admin')
 @UsePipes(
@@ -52,6 +56,7 @@ import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 export class AdminAssessmentController {
   constructor(private adminAssessmentService: AdminAssessmentService) {}
 
+  @RequirePermissions('viewSubmission')
   @Get('bootcampAssessment/bootcamp_id:bootcamp_id')
   @ApiOperation({ summary: 'Get the assessment of bootcamp' })
   @ApiQuery({
@@ -90,6 +95,7 @@ export class AdminAssessmentController {
     );
   }
 
+  @RequirePermissions('viewSubmission')
   @Get('assessment/students/assessment_id:assessment_id')
   @ApiOperation({ summary: 'Get the students of assessment' })
   @ApiQuery({
@@ -162,6 +168,8 @@ export class AdminAssessmentController {
     );
   }
 
+  @RequirePermissions('viewSubmission')
+  @AllowLearners()
   @Get('assessment/submission/user_id:user_id')
   @ApiOperation({ summary: 'Get the submission of student' })
   @ApiBearerAuth('JWT-auth')
@@ -177,6 +185,7 @@ export class AdminAssessmentController {
     );
   }
 
+  @RequirePermissions('viewSubmission')
   @Get(':bootcamp_id/assessments')
   @ApiOperation({ summary: 'Get all assessments for a bootcamp' })
   @ApiBearerAuth('JWT-auth')
@@ -260,6 +269,7 @@ export class AdminAssessmentController {
     );
   }
 
+  @RequirePermissions('viewSubmission')
   @Get('moduleChapter/students/chapter_id:chapter_id')
   @ApiOperation({ summary: 'Get students of a module chapter' })
   @ApiQuery({
@@ -365,6 +375,7 @@ export class AdminAssessmentController {
     );
   }
 
+  @RequirePermissions('reattemptSubmission')
   @Post('assessment/approve-reattempt')
   @ApiOperation({ summary: 'Approve re-attempt for an assessment submission' })
   @ApiBearerAuth('JWT-auth')
@@ -396,6 +407,7 @@ export class AdminAssessmentController {
     }
   }
 
+  @RequirePermissions('reattemptSubmission')
   @Delete('assessment/reject-reattempt')
   @ApiOperation({ summary: 'Reject re-attempt for an assessment submission' })
   @ApiBearerAuth('JWT-auth')
@@ -427,6 +439,8 @@ export class AdminAssessmentController {
     }
   }
 
+  @RequirePermissions('viewSubmission')
+  @AllowLearners()
   @Get('/getOpenEndedSolutionForStudents/assessmentSubmissionId')
   @ApiOperation({ summary: 'Get open ended solution of a particular student' })
   @ApiBearerAuth('JWT-auth')

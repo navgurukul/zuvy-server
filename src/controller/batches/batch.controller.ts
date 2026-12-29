@@ -32,6 +32,10 @@ import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-actio
 import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 import { SkipOrgCheck } from 'src/rbac/decorators/skip-org-check.decorator';
 
+import {
+  AllowLearners,
+  RequirePermissions,
+} from 'src/rbac/decorators/require-permissions.decorator';
 // swagger body schema for batch
 @Controller('batch')
 @ApiTags('batch')
@@ -49,6 +53,8 @@ export class BatchesController {
   constructor(private batchService: BatchesService) {}
 
   @SkipOrgCheck()
+  @RequirePermissions('viewBatch')
+  @AllowLearners()
   @Get('/:id')
   @ApiOperation({ summary: 'Get the batch by id' })
   @ApiBearerAuth('JWT-auth')
@@ -77,6 +83,7 @@ export class BatchesController {
     return res;
   }
 
+  @RequirePermissions('createBatch')
   @Post('/')
   @ApiOperation({ summary: 'Create the new batch' })
   @ApiBearerAuth('JWT-auth')
@@ -100,6 +107,7 @@ export class BatchesController {
     return res;
   }
 
+  @RequirePermissions('editBatch')
   @Put('/:id')
   @ApiOperation({ summary: 'Put the batch by id' })
   @ApiBearerAuth('JWT-auth')
@@ -126,6 +134,7 @@ export class BatchesController {
     return res;
   }
 
+  @RequirePermissions('deleteBatch')
   @Delete('/:id')
   @ApiOperation({ summary: 'Delete the batch by id' })
   @ApiBearerAuth('JWT-auth')
@@ -143,6 +152,7 @@ export class BatchesController {
     return res;
   }
 
+  @RequirePermissions('editBatch')
   @Patch('/:id')
   @ApiOperation({ summary: 'Update the Batch partially' })
   @ApiBearerAuth('JWT-auth')
@@ -166,6 +176,7 @@ export class BatchesController {
     return res;
   }
 
+  @RequirePermissions('editBatch')
   @Patch('reassign/student_id/:student_id/new_batch_id/:new_batch_id')
   @ApiQuery({
     name: 'old_batch_id',
@@ -206,6 +217,7 @@ export class BatchesController {
     return res;
   }
 
+  @RequirePermissions('viewBatch')
   @Get('/allUnassignStudent/:bootcampId')
   @ApiOperation({
     summary: 'Get students not enrolled in any batch for a specific bootcamp',

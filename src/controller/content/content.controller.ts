@@ -76,6 +76,10 @@ import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
 import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-action.interceptor';
 import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 import { SkipOrgCheck } from 'src/rbac/decorators/skip-org-check.decorator';
+import {
+  AllowLearners,
+  RequirePermissions,
+} from 'src/rbac/decorators/require-permissions.decorator';
 @Controller('content')
 @ApiTags('content')
 @UsePipes(
@@ -91,6 +95,7 @@ import { SkipOrgCheck } from 'src/rbac/decorators/skip-org-check.decorator';
 export class ContentController {
   constructor(private contentService: ContentService) {}
 
+  @RequirePermissions('createModule')
   @Post('/modules/:bootcampId')
   @ApiOperation({ summary: 'Create the module of a particular bootcamp' })
   @ApiQuery({
@@ -126,6 +131,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('createModule')
   @Post('/projects/:bootcampId')
   @ApiOperation({ summary: 'Create a project of a particular bootcamp' })
   @ApiQuery({
@@ -156,6 +162,8 @@ export class ContentController {
   }
 
   @SkipOrgCheck()
+  @RequirePermissions('viewModule')
+  @AllowLearners()
   @Get('/project/:id')
   @ApiOperation({ summary: 'Get the project details of a particular bootcamp' })
   @ApiQuery({
@@ -173,6 +181,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editModule')
   @Patch('/updateProjects/:projectId')
   @ApiOperation({ summary: 'Update the project' })
   @ApiBearerAuth('JWT-auth')
@@ -194,6 +203,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('deleteModule')
   @Delete('/deleteProject/:projectId')
   @ApiOperation({ summary: 'Delete the project' })
   @ApiQuery({
@@ -228,6 +238,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('createChapter')
   @Post('/chapter')
   @ApiOperation({ summary: 'Create a chapter for this module' })
   @ApiBearerAuth('JWT-auth')
@@ -270,6 +281,7 @@ export class ContentController {
     );
   }
 
+  @RequirePermissions('createMcq')
   @Post('/:orgId/quiz')
   @ApiOperation({ summary: 'Create a quiz' })
   @ApiBearerAuth('JWT-auth')
@@ -321,6 +333,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('editChapter')
   @Put('/editAssessment/:assessmentOutsourseId/:chapterId')
   @ApiOperation({ summary: 'Edit the assessment for this module' })
   @ApiBearerAuth('JWT-auth')
@@ -352,6 +365,8 @@ export class ContentController {
   }
 
   @SkipOrgCheck()
+  @RequirePermissions('viewModule')
+  @AllowLearners()
   @Get('/allModules/:bootcampId')
   @ApiOperation({ summary: 'Get all modules of a course' })
   @ApiBearerAuth('JWT-auth')
@@ -367,6 +382,8 @@ export class ContentController {
   }
 
   @SkipOrgCheck()
+  @RequirePermissions('viewChapter')
+  @AllowLearners()
   @Get('/allChaptersOfModule/:moduleId')
   @ApiOperation({ summary: 'Get all the chapters of a module' })
   @ApiBearerAuth('JWT-auth')
@@ -385,6 +402,8 @@ export class ContentController {
   }
 
   @SkipOrgCheck()
+  @RequirePermissions('viewChapter')
+  @AllowLearners()
   @Get('/chapterDetailsById/:chapterId')
   @ApiOperation({ summary: 'Get chapter details by id' })
   @ApiQuery({
@@ -431,6 +450,7 @@ export class ContentController {
     );
   }
 
+  @RequirePermissions('editModule')
   @Put('/editModuleOfBootcamp/:bootcampId')
   @ApiOperation({ summary: 'Drag and drop modules in a bootcamp' })
   @ApiQuery({
@@ -462,6 +482,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('deleteModule')
   @Delete('/deleteModule/:bootcampId')
   @ApiOperation({ summary: 'Delete the module' })
   @ApiQuery({
@@ -498,6 +519,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editChapter')
   @Put('/editChapterOfModule/:moduleId')
   @ApiOperation({ summary: 'Drag and drop modules in a bootcamp' })
   @ApiQuery({
@@ -540,6 +562,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editChapter')
   @Patch('/chapterLock/:chapterId')
   @ApiOperation({ summary: 'Manually lock or unlock a single chapter' })
   @ApiBearerAuth('JWT-auth')
@@ -566,6 +589,7 @@ export class ContentController {
     );
   }
 
+  @RequirePermissions('deleteChapter')
   @Delete('/deleteChapter/:moduleId')
   @ApiOperation({ summary: 'Delete the chapter' })
   @ApiQuery({
@@ -619,6 +643,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('viewMcq')
   @Get('/:orgId/allQuizQuestions')
   @ApiOperation({ summary: 'Get all quiz Questions' })
   @ApiQuery({
@@ -679,6 +704,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editCodingQuestion')
   @Patch('/:orgId/updateCodingQuestion/:questionId')
   @ApiOperation({ summary: 'Update the coding question for this module' })
   @ApiBearerAuth('JWT-auth')
@@ -702,6 +728,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('viewCodingQuestion')
   @Get('/:orgId/allCodingQuestions')
   @ApiOperation({ summary: 'Get all coding Questions' })
   @ApiQuery({
@@ -762,6 +789,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('deleteCodingQuestion')
   @Delete('/:orgId/deleteCodingQuestion')
   @ApiOperation({ summary: 'Delete coding question' })
   @ApiBearerAuth('JWT-auth')
@@ -809,6 +837,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('editMcq')
   @Post('/:orgId/editquiz')
   @ApiOperation({ summary: 'Edit a quiz' })
   @ApiBearerAuth('JWT-auth')
@@ -843,6 +872,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('deleteMcq')
   @Delete('/:orgId/deleteQuizQuestion')
   @ApiOperation({ summary: 'Delete quiz question' })
   @ApiBearerAuth('JWT-auth')
@@ -875,6 +905,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('createTopic')
   @Post('/createTag')
   @ApiOperation({
     summary: 'Create single or multiple tags for the curriculum',
@@ -906,6 +937,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('deleteTopic')
   @Delete('/deletequestiontag/:tagId')
   @ApiOperation({ summary: 'Delete Question Tag' })
   @ApiParam({
@@ -925,6 +957,7 @@ export class ContentController {
     return this.contentService.deleteQuestionTag(tagId);
   }
 
+  @RequirePermissions('viewOpendEnded')
   @Get('/:orgId/openEndedQuestions')
   @ApiOperation({ summary: 'Get all open ended Questions' })
   @ApiQuery({
@@ -985,6 +1018,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editOpendEnded')
   @Patch('/:orgId/updateOpenEndedQuestion/:questionId')
   @ApiOperation({ summary: 'Update the open ended question for this module' })
   @ApiBearerAuth('JWT-auth')
@@ -1009,6 +1043,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('createOpendEnded')
   @Post('/:orgId/createOpenEndedQuestion')
   @ApiOperation({ summary: 'Create a open ended question' })
   @ApiBearerAuth('JWT-auth')
@@ -1027,6 +1062,7 @@ export class ContentController {
     return this.contentService.createOpenEndedQuestions(oEndedQuestions, orgId);
   }
 
+  @RequirePermissions('deleteOpendEnded')
   @Delete('/:orgId/deleteOpenEndedQuestion')
   @ApiOperation({ summary: 'Delete openended question' })
   @ApiBearerAuth('JWT-auth')
@@ -1208,6 +1244,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editChapter')
   @Post('/form')
   @ApiOperation({ summary: 'Create a form' })
   @ApiBearerAuth('JWT-auth')
@@ -1264,6 +1301,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editChapter')
   @Post('/editform')
   @ApiOperation({ summary: 'Create a form' })
   @ApiBearerAuth('JWT-auth')
@@ -1292,6 +1330,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editChapter')
   @Post('/createAndEditForm/:chapterId')
   @ApiOperation({ summary: 'Create a form' })
   @ApiBearerAuth('JWT-auth')
@@ -1320,6 +1359,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('viewOpendEnded')
   @Get('/:orgId/GetOpenendedQuestionById/:id')
   @ApiOperation({ summary: 'Get the openended question by id' })
   @ApiBearerAuth('JWT-auth')
@@ -1344,6 +1384,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('viewCodingQuestion')
   @Get('/:orgId/GetCodingQuestionById/:id')
   @ApiOperation({ summary: 'Get the openended question by id' })
   @ApiBearerAuth('JWT-auth')
@@ -1370,6 +1411,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('viewMcq')
   @Get('/:orgId/GetQuizQuestionById/:id')
   @ApiOperation({ summary: 'Get the openended question by id' })
   @ApiBearerAuth('JWT-auth')
@@ -1396,6 +1438,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('viewMcq')
   @Get('/:orgId/quiz/:quizId')
   @ApiOperation({ summary: 'Get all variants by quizId' })
   @ApiBearerAuth('JWT-auth')
@@ -1422,6 +1465,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('editMcq')
   @Post('/:orgId/quiz/add/variants')
   @ApiOperation({ summary: 'Add variants to a quiz' })
   @ApiBearerAuth('JWT-auth')
@@ -1470,6 +1514,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('deleteMcq')
   @Delete('/:orgId/deleteMainQuizOrVariant')
   @ApiOperation({ summary: 'Delete main quiz or variant' })
   @ApiBearerAuth('JWT-auth')
@@ -1529,6 +1574,7 @@ export class ContentController {
     }
   }
 
+  @RequirePermissions('editChapter')
   @Post('curriculum/upload-pdf')
   @ApiBearerAuth('JWT-auth')
   @ApiOperation({ summary: 'Upload a PDF and save its link to a chapter' })
@@ -1596,6 +1642,7 @@ export class ContentController {
     return res;
   }
 
+  @RequirePermissions('editChapter')
   @Post('curriculum/upload-certificate')
   @ApiBearerAuth('JWT-auth')
   @ApiOperation({
@@ -1679,6 +1726,7 @@ export class ContentController {
     );
   }
 
+  @RequirePermissions('editChapter')
   @Post('curriculum/upload-images')
   @ApiOperation({ summary: 'Upload one or more images to S3' })
   @ApiBearerAuth('JWT-auth')

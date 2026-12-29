@@ -32,6 +32,8 @@ import { Response } from 'express';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
 import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-action.interceptor';
+import { RequirePermissions } from 'src/rbac/decorators/require-permissions.decorator';
+import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 
 @Controller('codingPlatform')
 @ApiTags('codingPlatform')
@@ -172,6 +174,8 @@ export class CodingPlatformController {
     }
   }
 
+  @RequirePermissions('createCodingQuestion')
+  @UseGuards(PermissionsGuard)
   @Post('/:orgId/create-question')
   @ApiOperation({ summary: 'Create coding question with test cases' })
   @ApiBearerAuth('JWT-auth')
@@ -212,6 +216,8 @@ export class CodingPlatformController {
     }
   }
 
+  @RequirePermissions('editCodingQuestion')
+  @UseGuards(PermissionsGuard)
   @Put('/:orgId/update-question/:id')
   @ApiOperation({ summary: 'Update coding question' })
   @ApiBearerAuth('JWT-auth')
@@ -252,6 +258,8 @@ export class CodingPlatformController {
     }
   }
 
+  @RequirePermissions('deleteCodingQuestion')
+  @UseGuards(PermissionsGuard)
   @Delete('/:orgId/delete-question/:id')
   @ApiOperation({ summary: 'Delete coding question' })
   @ApiBearerAuth('JWT-auth')
@@ -289,6 +297,8 @@ export class CodingPlatformController {
     }
   }
 
+  @RequirePermissions('editCodingQuestion')
+  @UseGuards(PermissionsGuard)
   @Delete('delete-testcase/:id')
   @ApiOperation({ summary: 'Delete coding Testcase' })
   @ApiBearerAuth('JWT-auth')
@@ -344,6 +354,8 @@ export class CodingPlatformController {
     }
   }
 
+  @RequirePermissions('editCodingQuestion')
+  @UseGuards(PermissionsGuard)
   @Post('add-test-case/:question_id')
   @ApiOperation({ summary: 'Add test case to coding question' })
   @ApiBearerAuth('JWT-auth')

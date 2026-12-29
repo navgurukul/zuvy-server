@@ -13,6 +13,7 @@ import {
   Put,
   Delete,
   UseInterceptors,
+  UseGuards,
 } from '@nestjs/common';
 import { UsersService } from './users.service';
 import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
@@ -33,6 +34,8 @@ import {
   UpdateUserDto,
   UserRoleResponseDto,
 } from './dto/user-role.dto';
+import { RequirePermissions } from 'src/rbac/decorators/require-permissions.decorator';
+import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 
 @ApiTags('Users')
 @Controller('users')
@@ -108,6 +111,8 @@ export class UsersController {
     }
   }
 
+  @RequirePermissions('createRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Post('create/user/role')
   //   @RequirePermissions('create_user_role')
   @ApiOperation({
@@ -199,6 +204,8 @@ export class UsersController {
     }
   }
 
+  @RequirePermissions('editUser')
+  @UseGuards(PermissionsGuard)
   @Post('users/assign-role')
   @ApiOperation({
     summary: 'Assign a role to a user',
@@ -243,6 +250,8 @@ export class UsersController {
     }
   }
 
+  @RequirePermissions('viewUser')
+  @UseGuards(PermissionsGuard)
   @Get('get/all/users/:orgId')
   @ApiOperation({
     summary: 'Get all users with their roles',
@@ -381,6 +390,8 @@ export class UsersController {
     return this.usersService.getUserByIdWithRole(id);
   }
 
+  @RequirePermissions('createUser')
+  @UseGuards(PermissionsGuard)
   @Post('/addUsers')
   @UseInterceptors(TrackActionInterceptor)
   @TrackAction({
@@ -436,6 +447,8 @@ export class UsersController {
     return this.usersService.createUserWithRole(createUserDto);
   }
 
+  @RequirePermissions('editUser')
+  @UseGuards(PermissionsGuard)
   @Put('/updateUser/:id')
   @UseInterceptors(TrackActionInterceptor)
   @TrackAction({
@@ -503,6 +516,8 @@ export class UsersController {
     return this.usersService.updateUser(id, updateUserDto);
   }
 
+  @RequirePermissions('deleteUser')
+  @UseGuards(PermissionsGuard)
   @Delete('/deleteUser/:id')
   @UseInterceptors(TrackActionInterceptor)
   @TrackAction({

@@ -43,8 +43,8 @@ import { bigint } from 'drizzle-orm/mysql-core';
 import { RbacService } from './rbac.service';
 import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
 import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-action.interceptor';
-// import { PermissionsGuard } from './guards/permissions.guard';
-// import { RequirePermissions } from './decorators/require-permissions.decorator';
+import { PermissionsGuard } from './guards/permissions.guard';
+import { RequirePermissions } from './decorators/require-permissions.decorator';
 
 @ApiTags('RBAC - User Roles')
 @Controller('rbac')
@@ -64,6 +64,8 @@ export class RbacController {
     private readonly resourcesService: RbacResourcesService,
   ) {}
 
+  @RequirePermissions('createRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Post('permissions')
   //   @RequirePermissions('create_permission')
   @ApiOperation({
@@ -189,6 +191,8 @@ export class RbacController {
   //   }
   // }
 
+  @RequirePermissions('editRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Post('assign/permissionsToRole')
   @ApiOperation({
     summary: 'Assign permissions to role',
@@ -263,6 +267,8 @@ export class RbacController {
     }
   }
 
+  @RequirePermissions('editRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Post('assign/permissions/to/user')
   @ApiOperation({
     summary: 'Assign permissions to user',
@@ -414,6 +420,8 @@ export class RbacController {
     }
   }
 
+  @RequirePermissions('deleteRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Delete('permissions/:id')
   //   @RequirePermissions('delete_permission')
   @ApiOperation({
@@ -457,6 +465,8 @@ export class RbacController {
     }
   }
 
+  @RequirePermissions('createRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Post('/newResource')
   @ApiOperation({
     summary: 'Create a new resource',
@@ -522,6 +532,8 @@ export class RbacController {
     }
   }
 
+  @RequirePermissions('viewRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Get('resources')
   @ApiOperation({
     summary: 'Get all resources',
@@ -601,6 +613,8 @@ export class RbacController {
     }
   }
 
+  @RequirePermissions('editRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Put('resource/:id')
   @ApiOperation({
     summary: 'Update a resource',
@@ -679,6 +693,8 @@ export class RbacController {
     }
   }
 
+  @RequirePermissions('deleteRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Delete('deleteResource/:id')
   @ApiOperation({
     summary: 'Delete a resource',

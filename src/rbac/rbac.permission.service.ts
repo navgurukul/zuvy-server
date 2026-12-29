@@ -27,6 +27,7 @@ import {
 } from 'drizzle/schema';
 import { AuthService } from 'src/auth/auth.service';
 import { applyRolePermissions } from './role-permissions';
+import { findMissingPermissions } from './permission-hierarchy';
 import { UserTokensService } from 'src/user-tokens/user-tokens.service';
 
 @Injectable()
@@ -285,38 +286,15 @@ export class RbacPermissionService {
     orgId: number | null,
   ): Promise<boolean> {
     try {
-      if (!requiredPermissions || requiredPermissions.length === 0) {
-        return true;
-      }
-
-      // 🔹 Super Admin Bypass: Always allow everything if they have a global super_admin role
-      const globalRoles = await db
-        .select({ name: zuvyUserRoles.name })
-        .from(zuvyUserRolesAssigned)
-        .innerJoin(
-          zuvyUserRoles,
-          eq(zuvyUserRolesAssigned.roleId, zuvyUserRoles.id),
-        )
-        .where(
-          and(
-            eq(zuvyUserRolesAssigned.userId, BigInt(userId)),
-            isNull(zuvyUserRolesAssigned.organizationId),
-          ),
-        );
-
-      if (globalRoles.some((r) => r.name === 'super_admin')) {
-        return true;
-      }
-
-      const userPermissions = await this.getUserPermissions(userId, orgId);
-      const userPermissionsSet = new Set(
-        userPermissions.map((up) => up.permission),
+      // Effective names (viewChapter = 'view' on Chapter), granted only by the
+      // resource itself and capped by saved ancestor levels; a global
+      // super_admin role passes. See permission-hierarchy.ts.
+      const missing = await findMissingPermissions(
+        userId,
+        requiredPermissions,
+        orgId,
       );
-      const hasAllPermissions = requiredPermissions.every((requiredPerm) =>
-        userPermissionsSet.has(requiredPerm),
-      );
-
-      return hasAllPermissions;
+      return missing.length === 0;
     } catch (err) {
       this.logger.error(`Error checking permissions for user ${userId}:`, err);
       return false;

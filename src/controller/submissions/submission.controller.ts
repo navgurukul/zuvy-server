@@ -42,6 +42,7 @@ import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 import { QuizChapterScopeGuard } from './quiz-chapter-scope.guard';
 
+import { RequirePermissions } from 'src/rbac/decorators/require-permissions.decorator';
 const QUIZ_SUBMISSION_VIEWER_ROLES = [
   helperVariable.admin,
   helperVariable.instructor,
@@ -63,6 +64,8 @@ const QUIZ_SUBMISSION_VIEWER_ROLES = [
 export class SubmissionController {
   constructor(private submissionService: SubmissionService) {}
 
+  @RequirePermissions('viewSubmission')
+  @UseGuards(PermissionsGuard)
   @Get('/submissionsOfPractiseProblems/:bootcampId')
   @ApiOperation({ summary: 'Get the submission by bootcampId' })
   @ApiQuery({
@@ -261,6 +264,8 @@ export class SubmissionController {
     );
   }
 
+  @RequirePermissions('editSubmission')
+  @UseGuards(PermissionsGuard)
   @Post('/instructor/feedback')
   async instructorFeedback(
     @Body() data: InstructorFeedbackDto,
@@ -314,6 +319,8 @@ export class SubmissionController {
     }
   }
 
+  @RequirePermissions('viewSubmission')
+  @UseGuards(PermissionsGuard)
   @Get('/submissionsOfProjects/:bootcampId')
   @ApiOperation({ summary: 'Get the submission of projects by bootcampId' })
   @ApiQuery({
@@ -359,6 +366,8 @@ export class SubmissionController {
     return resData;
   }
 
+  @RequirePermissions('viewSubmission')
+  @UseGuards(PermissionsGuard)
   @Get('/projects/students')
   @ApiQuery({
     name: 'limit',
@@ -488,6 +497,8 @@ export class SubmissionController {
     );
   }
 
+  @RequirePermissions('viewSubmission')
+  @UseGuards(PermissionsGuard)
   @Get('/submissionsOfForms/:bootcampId')
   @ApiOperation({ summary: 'Get the submission by bootcampId' })
   @ApiQuery({
@@ -555,6 +566,8 @@ export class SubmissionController {
     }
   }
 
+  @RequirePermissions('viewSubmission')
+  @UseGuards(PermissionsGuard)
   @Get('/formsStatus/:bootcampId/:moduleId')
   @ApiOperation({ summary: 'Get the status of forms' })
   @ApiQuery({
@@ -640,6 +653,8 @@ export class SubmissionController {
     return res;
   }
 
+  @RequirePermissions('viewSubmission')
+  @UseGuards(PermissionsGuard)
   @Get('/submissionsOfAssignment/:bootcampId')
   @ApiOperation({ summary: 'Get the submission of assignment by bootcampId' })
   @ApiQuery({
@@ -840,6 +855,8 @@ export class SubmissionController {
   }
   //recalcOnlyMCQ
 
+  @RequirePermissions('editSubmission')
+  @UseGuards(PermissionsGuard)
   @Patch('/assessment/recalcOnlyMCQ')
   @ApiOperation({ summary: 'Recalculating the MCQ score' })
   async recalcAndFixMCQForAssessment(
@@ -876,6 +893,8 @@ export class SubmissionController {
 
   // Live session  submissions Tab admin side api
 
+  @RequirePermissions('viewSubmission')
+  @UseGuards(PermissionsGuard)
   @Get('livesession/zuvy_livechapter_submissions')
   @ApiQuery({
     name: 'bootcamp_id',
@@ -1091,6 +1110,7 @@ export class SubmissionController {
     }
   }
 
+  @RequirePermissions('viewSubmission')
   @Get('/quiz/summary/:bootcampId')
   @UseGuards(PermissionsGuard)
   @ApiOperation({
@@ -1156,6 +1176,7 @@ export class SubmissionController {
     }
   }
 
+  @RequirePermissions('viewSubmission')
   @Get('/quiz/status/:bootcampId/:moduleId')
   @UseGuards(PermissionsGuard)
   @ApiOperation({
@@ -1242,6 +1263,7 @@ export class SubmissionController {
     }
   }
 
+  @RequirePermissions('viewSubmission')
   @Get('/quiz/report')
   @UseGuards(QuizChapterScopeGuard, PermissionsGuard)
   @ApiOperation({

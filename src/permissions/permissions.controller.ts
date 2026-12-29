@@ -12,6 +12,7 @@ import {
   ParseIntPipe,
   Req,
   UseInterceptors,
+  UseGuards,
 } from '@nestjs/common';
 import { PermissionsService } from './permissions.service';
 import { CreatePermissionDto } from './dto/create-permission.dto';
@@ -37,6 +38,8 @@ import {
 import { PermissionsAllocationService } from './permissions.alloc.service';
 import { TrackAction } from 'src/trackinglog/decorators/track-action.decorator';
 import { TrackActionInterceptor } from 'src/trackinglog/interceptors/track-action.interceptor';
+import { RequirePermissions } from 'src/rbac/decorators/require-permissions.decorator';
+import { PermissionsGuard } from 'src/rbac/guards/permissions.guard';
 
 @ApiTags('Permissions')
 @Controller('permissions')
@@ -46,6 +49,8 @@ export class PermissionsController {
     private readonly permissionsAllocationService: PermissionsAllocationService,
   ) {}
 
+  @RequirePermissions('createRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Post()
   //   @RequirePermissions('create_permission')
   @ApiOperation({
@@ -171,6 +176,8 @@ export class PermissionsController {
   //   }
   // }
 
+  @RequirePermissions('editRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Post('assign/toRole')
   @ApiOperation({
     summary: 'Assign permissions to role',
@@ -240,6 +247,8 @@ export class PermissionsController {
     }
   }
 
+  @RequirePermissions('editRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Post('assign/to/user')
   @ApiOperation({
     summary: 'Assign permissions to user',
@@ -392,6 +401,8 @@ export class PermissionsController {
     }
   }
 
+  @RequirePermissions('deleteRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Delete(':id')
   //   @RequirePermissions('delete_permission')
   @ApiOperation({
@@ -435,6 +446,8 @@ export class PermissionsController {
     }
   }
 
+  @RequirePermissions('viewRolesAndPermission')
+  @UseGuards(PermissionsGuard)
   @Get(':roleId/permissions/:resourceId')
   @ApiOperation({ summary: 'Get permissions for a role and resource' })
   @ApiParam({ name: 'roleId', example: 1, description: 'Role ID' })

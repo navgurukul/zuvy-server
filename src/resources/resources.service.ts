@@ -1,3 +1,4 @@
+import { clearResourceTreeCache } from 'src/rbac/permission-hierarchy';
 import {
   Injectable,
   Inject,
@@ -18,41 +19,43 @@ export class ResourcesService {
 
   async createResource(createResourceDto: CreateResourceDto) {
     try {
-      return await db.transaction(async (tx) => {
-        // Create the resource first
-        const [resource] = await tx
-          .insert(zuvyResources)
-          .values(createResourceDto)
-          .returning();
+      return await db
+        .transaction(async (tx) => {
+          // Create the resource first
+          const [resource] = await tx
+            .insert(zuvyResources)
+            .values(createResourceDto)
+            .returning();
 
-        // Create default permissions for this resource
-        const defaultPermissions = [
-          {
-            name: permissions.CREATE,
-            resourcesId: resource.id,
-            description: `Create ${createResourceDto.name}`,
-          },
-          {
-            name: permissions.READ,
-            resourcesId: resource.id,
-            description: `Read ${createResourceDto.name}`,
-          },
-          {
-            name: permissions.EDIT,
-            resourcesId: resource.id,
-            description: `Update ${createResourceDto.name}`,
-          },
-          {
-            name: permissions.DELETE,
-            resourcesId: resource.id,
-            description: `Delete ${createResourceDto.name}`,
-          },
-        ];
+          // Create default permissions for this resource
+          const defaultPermissions = [
+            {
+              name: permissions.CREATE,
+              resourcesId: resource.id,
+              description: `Create ${createResourceDto.name}`,
+            },
+            {
+              name: permissions.READ,
+              resourcesId: resource.id,
+              description: `Read ${createResourceDto.name}`,
+            },
+            {
+              name: permissions.EDIT,
+              resourcesId: resource.id,
+              description: `Update ${createResourceDto.name}`,
+            },
+            {
+              name: permissions.DELETE,
+              resourcesId: resource.id,
+              description: `Delete ${createResourceDto.name}`,
+            },
+          ];
 
-        await tx.insert(zuvyPermissions).values(defaultPermissions);
+          await tx.insert(zuvyPermissions).values(defaultPermissions);
 
-        return resource;
-      });
+          return resource;
+        })
+        .finally(clearResourceTreeCache);
     } catch (error) {
       this.logger.error('Failed to create resource:', error);
       throw error;
@@ -103,6 +106,7 @@ export class ResourcesService {
         .set(updateData)
         .where(eq(zuvyResources.id, id))
         .returning();
+      clearResourceTreeCache();
 
       if (!resource) {
         throw new NotFoundException(`Resource with ID ${id} not found`);
@@ -131,6 +135,7 @@ export class ResourcesService {
       const deletedResource = await db
         .delete(zuvyResources)
         .where(eq(zuvyResources.id, id));
+      clearResourceTreeCache();
       if (deletedResource.rowCount === 0) {
         throw new NotFoundException(`Resource with ID ${id} not found`);
       }

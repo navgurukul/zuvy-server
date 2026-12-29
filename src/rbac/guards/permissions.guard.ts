@@ -5,8 +5,12 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { RbacPermissionService } from '../rbac.permission.service';
 import { SKIP_ORG_CHECK_KEY } from '../decorators/skip-org-check.decorator';
+import {
+  ALLOW_LEARNERS_KEY,
+  PERMISSIONS_KEY,
+} from '../decorators/require-permissions.decorator';
+import { findMissingPermissions } from '../permission-hierarchy';
 import { IS_PUBLIC_KEY } from 'src/auth/decorators/public.decorator';
 import { db } from 'src/db/index';
 import {
@@ -19,10 +23,9 @@ import { and, eq, inArray } from 'drizzle-orm';
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
-  constructor(
-    private reflector: Reflector,
-    private rbacPermissionService: RbacPermissionService,
-  ) {}
+  // Only Reflector is injected, so any module can use this guard without
+  // importing RbacModule (which PermissionsModule cannot, being imported by it).
+  constructor(private reflector: Reflector) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     // Public routes skip JWT entirely — request.user is never set, so exit early
@@ -102,9 +105,9 @@ export class PermissionsGuard implements CanActivate {
       );
     }
 
-    const requiredPermissions = this.reflector.get<string[]>(
-      'permissions',
-      context.getHandler(),
+    const requiredPermissions = this.reflector.getAllAndOverride<string[]>(
+      PERMISSIONS_KEY,
+      [context.getHandler(), context.getClass()],
     );
 
     // If no permissions are required, allow access
@@ -112,31 +115,40 @@ export class PermissionsGuard implements CanActivate {
       return true;
     }
 
-    const orgId = requestOrgId || user.orgId;
+    // Learner-shared routes: callers with no staff role are covered by the
+    // org/enrollment checks above, not by resource permissions.
+    const allowLearners = this.reflector.getAllAndOverride<boolean>(
+      ALLOW_LEARNERS_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    if (allowLearners && userRoles.every((role) => role === 'student')) {
+      return true;
+    }
+
+    const orgId = Number(requestOrgId || user.orgId) || null;
     if (!orgId) {
       throw new ForbiddenException('Organization context missing');
     }
 
+    let missing: string[];
     try {
-      // Check if user has all required permissions
-      const hasPermissions =
-        await this.rbacPermissionService.userHasPermissions(
-          user.id,
-          requiredPermissions,
-          orgId,
-        );
-
-      if (!hasPermissions) {
-        throw new ForbiddenException('Insufficient permissions');
-      }
-
-      return true;
-    } catch (error) {
-      if (error instanceof ForbiddenException) {
-        throw error;
-      }
+      // Each permission needs a grant on its own resource, within every saved
+      // ancestor level; parent grants never count (permission-hierarchy.ts).
+      missing = await findMissingPermissions(
+        user.id,
+        requiredPermissions,
+        orgId,
+      );
+    } catch {
       throw new ForbiddenException('Permission check failed');
     }
+
+    if (missing.length) {
+      throw new ForbiddenException(
+        `Insufficient permissions: ${missing.join(', ')}`,
+      );
+    }
+    return true;
   }
 
   private async resolveRequestOrgId(request: any): Promise<number | null> {

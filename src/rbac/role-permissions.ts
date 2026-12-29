@@ -8,6 +8,7 @@ import {
 } from 'drizzle/schema';
 import { db } from 'src/db/index';
 import { AssignPermissionsToRoleDto } from './dto/permission.dto';
+import { findAncestorCapViolations } from './permission-hierarchy';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -53,6 +54,30 @@ export async function applyRolePermissions(
   const enableIds = incomingIds.filter((id) => permissions[id] === true);
   const disableIds = incomingIds.filter((id) => permissions[id] === false);
   const effectiveOrgId = orgId ?? role.orgId ?? undefined;
+
+  // A saved ancestor level (e.g. Course Studio: view) is the most that can be
+  // given below it. Nothing is changed on the ancestor or other children;
+  // lowering a parent later caps its children at access time instead.
+  const violations = await findAncestorCapViolations(
+    tx,
+    resourceId,
+    roleId,
+    effectiveOrgId,
+    enableIds,
+  );
+  if (violations.length) {
+    const details = violations
+      .map(
+        (v) =>
+          `${v.permission} exceeds ${v.ancestorName} (allows: ${
+            v.ancestorLevel.join(', ') || 'nothing'
+          })`,
+      )
+      .join('; ');
+    throw new BadRequestException(
+      `Permission exceeds the parent's permission level: ${details}`,
+    );
+  }
   const permissionRoleOrgCondition =
     effectiveOrgId !== undefined
       ? eq(zuvyPermissionsRoles.orgId, effectiveOrgId)

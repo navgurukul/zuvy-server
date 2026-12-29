@@ -1,3 +1,4 @@
+import { clearResourceTreeCache } from './permission-hierarchy';
 import {
   Injectable,
   Inject,
@@ -171,6 +172,7 @@ export class RbacResourcesService {
       ];
 
       await db.insert(zuvyPermissions).values(defaultPermissions);
+      clearResourceTreeCache();
 
       return resource;
     } catch (error) {
@@ -242,6 +244,7 @@ export class RbacResourcesService {
         .set(values)
         .where(eq(zuvyResources.id, id))
         .returning();
+      clearResourceTreeCache();
 
       if (!resource) {
         throw new NotFoundException(`Resource with ID ${id} not found`);
@@ -269,6 +272,7 @@ export class RbacResourcesService {
       const deletedResource = await db
         .delete(zuvyResources)
         .where(eq(zuvyResources.id, id));
+      clearResourceTreeCache();
       if (deletedResource.rowCount === 0) {
         throw new NotFoundException(`Resource with ID ${id} not found`);
       }

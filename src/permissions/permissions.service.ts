@@ -39,6 +39,7 @@ import { AuditlogService } from 'src/auditlog/auditlog.service';
 import { alias } from 'drizzle-orm/pg-core';
 import { AuthService } from 'src/auth/auth.service';
 import { applyRolePermissions } from 'src/rbac/role-permissions';
+import { findMissingPermissions } from 'src/rbac/permission-hierarchy';
 import { coveringPermissionNames } from 'src/rbac/utility';
 import { UserTokensService } from 'src/user-tokens/user-tokens.service';
 
@@ -285,16 +286,13 @@ export class PermissionsService {
     orgId: number,
   ): Promise<boolean> {
     try {
-      if (!requiredPermissions || requiredPermissions.length === 0) {
-        return true;
-      }
-
-      const userPermissions = await this.getUserPermissions(userId, orgId);
-      const hasAllPermissions = requiredPermissions.every((permission) =>
-        userPermissions.includes(permission),
+      // Same rules as the permission guard: see src/rbac/permission-hierarchy.ts.
+      const missing = await findMissingPermissions(
+        userId,
+        requiredPermissions,
+        orgId,
       );
-
-      return hasAllPermissions;
+      return missing.length === 0;
     } catch (err) {
       this.logger.error(`Error checking permissions for user ${userId}:`, err);
       return false;
