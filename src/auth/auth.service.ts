@@ -43,6 +43,11 @@ export interface LoginContext extends LoginClientInfo {
 }
 import { UserTokensService } from 'src/user-tokens/user-tokens.service';
 import { ResourceList } from 'src/rbac/utility';
+import {
+  effectiveGrantsFor,
+  loadResourceTree,
+  loadUserGrants,
+} from 'src/rbac/permission-hierarchy';
 let { GOOGLE_CLIENT_ID, GOOGLE_SECRET, GOOGLE_REDIRECT_URI, JWT_SECRET_KEY } =
   process.env;
 // import { Role } from '../rbac/utility';
@@ -153,46 +158,27 @@ export class AuthService {
         return permissionsMap;
       }
 
-      // Fetch permissions from DB
-      const userPermissions = await db
-        .selectDistinct({
-          permission: zuvyPermissions.name,
-          resource: zuvyResources.key, // Use key for mapping
-        })
-        .from(zuvyPermissions)
-        .innerJoin(
-          zuvyResources,
-          eq(zuvyPermissions.resourcesId, zuvyResources.id),
-        )
-        .innerJoin(
-          zuvyPermissionsRoles,
-          eq(zuvyPermissions.id, zuvyPermissionsRoles.permissionId),
-        )
-        .innerJoin(
-          zuvyUserRoles,
-          eq(zuvyPermissionsRoles.roleId, zuvyUserRoles.id),
-        )
-        .innerJoin(
-          zuvyUserRolesAssigned,
-          eq(zuvyUserRoles.id, zuvyUserRolesAssigned.roleId),
-        )
-        .where(
-          and(
-            eq(zuvyUserRolesAssigned.userId, BigInt(userId)),
-            inArray(zuvyUserRoles.name, roles),
-            orgId !== null
-              ? eq(zuvyUserRolesAssigned.organizationId, orgId)
-              : isNull(zuvyUserRolesAssigned.organizationId),
-            orgId !== null
-              ? eq(zuvyPermissionsRoles.orgId, orgId)
-              : isNull(zuvyPermissionsRoles.orgId),
-          ),
-        );
+      // Fetch effective (non-parent, tenant-scoped, ancestor-uncapped) permissions
+      const [{ superAdmin, grants }, tree] = await Promise.all([
+        loadUserGrants(userId, orgId),
+        loadResourceTree(),
+      ]);
+
+      if (superAdmin) {
+        Object.values(ResourceList).forEach((resource) => {
+          Object.values(resource).forEach((permissionName) => {
+            permissionsMap[permissionName] = true;
+          });
+        });
+        return permissionsMap;
+      }
 
       // Map DB permissions to formatted names
-      userPermissions.forEach((p) => {
-        const resourceKey = p.resource.toLowerCase();
-        let action = p.permission.toLowerCase();
+      for (const grant of effectiveGrantsFor(grants, tree)) {
+        const node = tree.get(grant.resourceId);
+        if (!node) continue;
+        const resourceKey = node.key.toLowerCase();
+        let action = grant.name.toLowerCase();
 
         // Database uses 'view' for readability permissions, but ResourceList uses 'read' key
         if (action === 'view') {
@@ -203,7 +189,7 @@ export class AuthService {
           const formattedName = ResourceList[resourceKey][action];
           permissionsMap[formattedName] = true;
         }
-      });
+      }
 
       return permissionsMap;
     } catch (error) {

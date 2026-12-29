@@ -23,12 +23,14 @@ import {
 import { Reflector } from '@nestjs/core';
 import {
   clearResourceTreeCache,
+  effectiveGrantsFor,
   findAncestorCapViolations,
   firstCappingAncestor,
   missingPermissions,
   ResourceTree,
   ResourceTreeNode,
   RoleGrant,
+  userBelongsToOrg,
 } from './permission-hierarchy';
 import { PermissionsGuard } from './guards/permissions.guard';
 import {
@@ -39,6 +41,7 @@ import { SKIP_ORG_CHECK_KEY } from './decorators/skip-org-check.decorator';
 import { IS_PUBLIC_KEY } from 'src/auth/decorators/public.decorator';
 import { PermissionsAllocationService } from 'src/permissions/permissions.alloc.service';
 import { BootcampController } from 'src/controller/bootcamp/bootcamp.controller';
+import { ResourcesController } from 'src/resources/resources.controller';
 
 const { mockClient } = jest.requireMock('src/db');
 
@@ -721,5 +724,116 @@ describe('PermissionsAllocationService.getAllPermissions ancestor capping', () =
         viewCourseParent: false,
       },
     });
+  });
+});
+
+describe('effectiveGrantsFor & allocation helpers', () => {
+  it('filters out parent rows and ancestor-capped grants', () => {
+    const grants: RoleGrant[] = [
+      grant(26, 87, 'view'), // CourseParent (isParent)
+      grant(26, 64, 'view'), // Bootcamp: view (allowed)
+      grant(26, 64, 'edit'), // Bootcamp: edit (capped by CourseParent:view)
+      grant(26, 143, 'view'), // Curriculum: view (allowed)
+    ];
+    expect(effectiveGrantsFor(grants, tree)).toEqual([
+      grant(26, 64, 'view'),
+      grant(26, 143, 'view'),
+    ]);
+  });
+
+  it('getUserPermissionsByResource returns effective key-based permissions for child resource', async () => {
+    const service = new PermissionsAllocationService();
+    mockClient.respond = (text) => {
+      if (/from "main"\."users"/.test(text)) return [[65625]];
+      if (/from "main"\."zuvy_user_roles_assigned"/.test(text)) {
+        return [[26, 'test', 1, 1]];
+      }
+      if (/from "main"\."zuvy_permissions_roles"/.test(text)) {
+        return [
+          [26, 85, 'view'], // QuestionBankParent: view
+          [26, 51, 'view'], // Mcq: view (allowed)
+          [26, 51, 'edit'], // Mcq: edit (capped by QuestionBankParent:view)
+        ];
+      }
+      if (/from "main"\."zuvy_resources"/.test(text)) return treeRows;
+      return [];
+    };
+
+    const res = await service.getUserPermissionsByResource(65625n, 51, 1);
+    expect(res).toEqual({
+      userId: 65625n,
+      roleId: 26,
+      permissions: { viewMcq: true },
+    });
+  });
+
+  it('getUserPermissionsForMultipleResources returns all child resources across all 3 parent groups', async () => {
+    const service = new PermissionsAllocationService();
+    mockClient.respond = (text) => {
+      if (/from "main"\."users"/.test(text)) return [[65625]];
+      if (/from "main"\."zuvy_user_roles_assigned"/.test(text)) {
+        return [[26, 'test', 1, 1]];
+      }
+      if (/from "main"\."zuvy_permissions_roles"/.test(text)) {
+        return [
+          [26, 87, 'view'], // CourseParent: view
+          [26, 64, 'view'], // Bootcamp: view
+          [26, 143, 'view'], // Curriculum: view
+          [26, 85, 'view'], // QuestionBankParent: view
+          [26, 51, 'view'], // Mcq: view
+          [26, 86, 'view'], // RolesAndPermissionParent: view
+          [26, 13, 'view'], // RolesAndPermission: view
+        ];
+      }
+      if (/from "main"\."zuvy_resources"/.test(text)) return treeRows;
+      return [];
+    };
+
+    const res = await service.getUserPermissionsForMultipleResources(65625n, 1);
+    expect(res).toEqual({
+      userId: 65625n,
+      roleId: 26,
+      permissions: {
+        viewBootcamp: true,
+        viewCurriculum: true,
+        viewMcq: true,
+        viewRolesAndPermission: true,
+      },
+    });
+  });
+
+  it('userBelongsToOrg checks direct org or legacy NULL org assignment scoped to role.orgId', async () => {
+    mockClient.respond = () => [[1]];
+    await expect(userBelongsToOrg(10, 1)).resolves.toBe(true);
+    mockClient.respond = () => [];
+    await expect(userBelongsToOrg(10, 2)).resolves.toBe(false);
+  });
+
+  it('ResourcesController uses RolesAndPermission RBAC keys', () => {
+    const reflector = new Reflector();
+    expect(
+      reflector.get<string[]>(
+        PERMISSIONS_KEY,
+        ResourcesController.prototype.createResource,
+      ),
+    ).toEqual(['createRolesAndPermission']);
+    expect(
+      reflector.get<string[]>(
+        PERMISSIONS_KEY,
+        ResourcesController.prototype.getAllResources,
+      ),
+    ).toEqual(['viewRolesAndPermission']);
+    expect(
+      reflector.get<string[]>(
+        PERMISSIONS_KEY,
+        ResourcesController.prototype.updateResource,
+      ),
+    ).toEqual(['editRolesAndPermission']);
+    expect(
+      reflector.get<string[]>(
+        PERMISSIONS_KEY,
+        ResourcesController.prototype.deleteResource,
+      ),
+    ).toEqual(['deleteRolesAndPermission']);
   });
 });

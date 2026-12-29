@@ -195,10 +195,19 @@ const toBigInt = (id: number | string | bigint) =>
 // The user's role grants in one organization (or global roles when orgId is
 // null), parent rows included so ancestor caps can be applied. Super admins
 // (a global super_admin role) need no grants.
-async function loadUserGrants(
+export async function loadUserGrants(
   userId: number | string | bigint,
   orgId: number | null,
-): Promise<{ superAdmin: boolean; grants: RoleGrant[] }> {
+): Promise<{
+  superAdmin: boolean;
+  roleIds: number[];
+  grants: RoleGrant[];
+}> {
+  const normalizedOrgId =
+    orgId !== null && orgId !== undefined && Number.isFinite(Number(orgId))
+      ? Number(orgId)
+      : null;
+
   const assigned = await db
     .select({
       roleId: zuvyUserRolesAssigned.roleId,
@@ -214,9 +223,9 @@ async function loadUserGrants(
     .where(
       and(
         eq(zuvyUserRolesAssigned.userId, toBigInt(userId)),
-        orgId !== null
+        normalizedOrgId !== null
           ? or(
-              eq(zuvyUserRolesAssigned.organizationId, orgId),
+              eq(zuvyUserRolesAssigned.organizationId, normalizedOrgId),
               isNull(zuvyUserRolesAssigned.organizationId),
             )
           : isNull(zuvyUserRolesAssigned.organizationId),
@@ -231,7 +240,7 @@ async function loadUserGrants(
         row.roleName === 'super_admin',
     )
   ) {
-    return { superAdmin: true, grants: [] };
+    return { superAdmin: true, roleIds: [], grants: [] };
   }
 
   // Tenant isolation: only roles assigned in this organization (or assigned
@@ -242,16 +251,16 @@ async function loadUserGrants(
     ...new Set(
       assigned
         .filter((row) =>
-          orgId !== null
-            ? row.organizationId === orgId ||
-              (row.organizationId === null && row.roleOrgId === orgId)
+          normalizedOrgId !== null
+            ? row.organizationId === normalizedOrgId ||
+              (row.organizationId === null && row.roleOrgId === normalizedOrgId)
             : row.organizationId === null && row.roleOrgId === null,
         )
         .map((row) => row.roleId),
     ),
   ];
   if (!roleIds.length) {
-    return { superAdmin: false, grants: [] };
+    return { superAdmin: false, roleIds: [], grants: [] };
   }
 
   const grants = await db
@@ -268,13 +277,79 @@ async function loadUserGrants(
     .where(
       and(
         inArray(zuvyPermissionsRoles.roleId, roleIds),
-        orgId !== null
-          ? eq(zuvyPermissionsRoles.orgId, orgId)
+        normalizedOrgId !== null
+          ? eq(zuvyPermissionsRoles.orgId, normalizedOrgId)
           : isNull(zuvyPermissionsRoles.orgId),
       ),
     );
 
-  return { superAdmin: false, grants };
+  return { superAdmin: false, roleIds, grants };
+}
+
+// Tenant-scoped org membership check: matches direct org assignments AND
+// legacy NULL organization_id assignments whose role belongs to `orgId`.
+// Never allows a role belonging to another organization to grant membership.
+export async function userBelongsToOrg(
+  userId: number | string | bigint,
+  orgId: number,
+): Promise<boolean> {
+  const normalizedOrgId = Number(orgId);
+  if (!Number.isFinite(normalizedOrgId) || normalizedOrgId <= 0) {
+    return false;
+  }
+  const [membership] = await db
+    .select({ id: zuvyUserRolesAssigned.id })
+    .from(zuvyUserRolesAssigned)
+    .innerJoin(
+      zuvyUserRoles,
+      eq(zuvyUserRolesAssigned.roleId, zuvyUserRoles.id),
+    )
+    .where(
+      and(
+        eq(zuvyUserRolesAssigned.userId, toBigInt(userId)),
+        or(
+          eq(zuvyUserRolesAssigned.organizationId, normalizedOrgId),
+          and(
+            isNull(zuvyUserRolesAssigned.organizationId),
+            eq(zuvyUserRoles.orgId, normalizedOrgId),
+          ),
+        ),
+      ),
+    )
+    .limit(1);
+  return Boolean(membership);
+}
+
+// Returns effective (non-parent, ancestor-uncapped) permission grants for a
+// user's roles in `orgId`, deduplicated per (resourceId, permission name).
+export function effectiveGrantsFor(
+  grants: RoleGrant[],
+  tree: ResourceTree,
+): RoleGrant[] {
+  const byRole = new Map<number, RoleGrant[]>();
+  for (const grant of grants) {
+    const list = byRole.get(grant.roleId);
+    if (list) list.push(grant);
+    else byRole.set(grant.roleId, [grant]);
+  }
+  const effective: RoleGrant[] = [];
+  const seen = new Set<string>();
+  for (const roleGrants of byRole.values()) {
+    const saved = savedNamesByResource(roleGrants);
+    for (const grant of roleGrants) {
+      const node = tree.get(grant.resourceId);
+      if (!node || node.isParent) continue;
+      if (firstCappingAncestor(tree, node.id, grant.name, saved) !== null) {
+        continue;
+      }
+      const key = `${grant.resourceId}:${grant.name}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        effective.push(grant);
+      }
+    }
+  }
+  return effective;
 }
 
 // Which of `required` the user lacks in `orgId`; empty means access.

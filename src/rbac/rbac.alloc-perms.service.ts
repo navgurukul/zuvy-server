@@ -76,115 +76,12 @@ export class RbacAllocPermsService {
     orgId: number | null,
   ): Promise<any> {
     try {
-      // First check if user exists
-      const userCheck = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.id, BigInt(userId)))
-        .limit(1);
-      if (!userCheck.length) {
-        throw new NotFoundException('User not found');
-      }
-
-      // Check if resource exists
-      const resourceCheck = await db
-        .select({ id: zuvyResources.id, name: zuvyResources.name })
-        .from(zuvyResources)
-        .where(eq(zuvyResources.id, Number(resourceId)))
-        .limit(1);
-      if (!resourceCheck.length) {
-        throw new NotFoundException('Resource not found');
-      }
-
-      // Check role-based permission
-      const rolePermission = await db
-        .selectDistinct({
-          permission_id: zuvyPermissions.id,
-          permission_name: zuvyPermissions.name,
-          resource_name: zuvyResources.name,
-          role_name: zuvyUserRoles.name,
-          permission_type: sql`'role_based'`.as('permission_type'),
-        })
-        .from(zuvyPermissions)
-        .innerJoin(
-          zuvyResources,
-          eq(zuvyPermissions.resourcesId, zuvyResources.id),
-        )
-        .innerJoin(
-          zuvyPermissionsRoles,
-          eq(zuvyPermissions.id, zuvyPermissionsRoles.permissionId),
-        )
-        .innerJoin(
-          zuvyUserRoles,
-          eq(zuvyPermissionsRoles.roleId, zuvyUserRoles.id),
-        )
-        .innerJoin(
-          zuvyUserRolesAssigned,
-          eq(zuvyUserRolesAssigned.roleId, zuvyUserRoles.id),
-        )
-        .where(
-          and(
-            eq(zuvyUserRolesAssigned.userId, BigInt(userId)),
-            sql`${zuvyUserRolesAssigned.organizationId} IS NOT DISTINCT FROM ${orgId}`,
-            sql`${zuvyPermissionsRoles.orgId} IS NOT DISTINCT FROM ${orgId}`,
-            eq(zuvyResources.id, Number(resourceId)),
-            eq(zuvyPermissions.name, permissionName),
-          ),
-        );
-
-      // Check extra permission
-      const extraPermission = await db
-        .selectDistinct({
-          extra_permission_id: zuvyExtraPermissions.id,
-          permission_name: zuvyPermissions.name,
-          resource_name: zuvyResources.name,
-          action: zuvyExtraPermissions.action,
-          course_name: zuvyExtraPermissions.courseName,
-          permission_type: sql`'extra'`.as('permission_type'),
-          granted_by_email: users.email,
-        })
-        .from(zuvyExtraPermissions)
-        .innerJoin(
-          zuvyPermissions,
-          eq(zuvyExtraPermissions.permissionId, zuvyPermissions.id),
-        )
-        .innerJoin(
-          zuvyResources,
-          eq(zuvyExtraPermissions.resourceId, zuvyResources.id),
-        )
-        .innerJoin(users, eq(zuvyExtraPermissions.grantedBy, users.id))
-        .where(
-          and(
-            eq(zuvyExtraPermissions.userId, BigInt(userId)),
-            eq(zuvyExtraPermissions.resourceId, Number(resourceId)),
-            eq(zuvyPermissions.name, permissionName),
-          ),
-        );
-
-      const hasRolePermission = rolePermission.length > 0;
-      const hasExtraPermission = extraPermission.length > 0;
-      const hasPermission = hasRolePermission || hasExtraPermission;
-
-      return {
-        status: 'success',
-        message: 'Permission check completed',
-        code: 200,
-        data: {
-          userId,
-          resourceId,
-          resourceName: resourceCheck[0].name,
-          permissionName,
-          hasPermission,
-          permissionSources: {
-            roleBased: hasRolePermission,
-            extra: hasExtraPermission,
-          },
-          details: {
-            roleBased: hasRolePermission ? rolePermission : [],
-            extra: hasExtraPermission ? extraPermission : [],
-          },
-        },
-      };
+      return await this.permissionAllocationService.checkUserPermission(
+        userId,
+        resourceId,
+        permissionName,
+        orgId,
+      );
     } catch (err) {
       this.logger.error(
         `Error checking permission for user ${userId}, resource ${resourceId}, permission ${permissionName}:`,

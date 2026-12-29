@@ -27,7 +27,11 @@ import {
 } from 'drizzle/schema';
 import { AuthService } from 'src/auth/auth.service';
 import { applyRolePermissions } from './role-permissions';
-import { findMissingPermissions } from './permission-hierarchy';
+import {
+  effectiveGrantsFor,
+  findMissingPermissions,
+  loadResourceTree,
+} from './permission-hierarchy';
 import { UserTokensService } from 'src/user-tokens/user-tokens.service';
 
 @Injectable()
@@ -230,9 +234,10 @@ export class RbacPermissionService {
     orgId: number | null,
   ): Promise<{ permission: string; resource: string }[]> {
     try {
-      // Drizzle ORM equivalent for the above SQL
       const result = await db
         .selectDistinct({
+          roleId: zuvyPermissionsRoles.roleId,
+          resourceId: zuvyPermissions.resourcesId,
           permission: zuvyPermissions.name,
           resource: zuvyResources.name,
         })
@@ -257,7 +262,13 @@ export class RbacPermissionService {
           and(
             eq(zuvyUserRolesAssigned.userId, BigInt(userId)),
             orgId !== null
-              ? eq(zuvyUserRolesAssigned.organizationId, orgId)
+              ? or(
+                  eq(zuvyUserRolesAssigned.organizationId, orgId),
+                  and(
+                    isNull(zuvyUserRolesAssigned.organizationId),
+                    eq(zuvyUserRoles.orgId, orgId),
+                  ),
+                )
               : isNull(zuvyUserRolesAssigned.organizationId),
             orgId !== null
               ? eq(zuvyPermissionsRoles.orgId, orgId)
@@ -268,7 +279,27 @@ export class RbacPermissionService {
           ),
         );
 
-      return result;
+      if (!result.length) return [];
+      const tree = await loadResourceTree();
+      const allowed = new Set(
+        effectiveGrantsFor(
+          result.map((row) => ({
+            roleId: row.roleId,
+            resourceId: row.resourceId,
+            name: row.permission,
+          })),
+          tree,
+        ).map((g) => `${g.resourceId}:${g.name}`),
+      );
+      const seen = new Set<string>();
+      const out: { permission: string; resource: string }[] = [];
+      for (const row of result) {
+        const key = `${row.resourceId}:${row.permission}`;
+        if (!allowed.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ permission: row.permission, resource: row.resource });
+      }
+      return out;
     } catch (err) {
       this.logger.error(
         `Error getting user permissions for user ${userId}:`,

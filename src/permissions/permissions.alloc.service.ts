@@ -17,15 +17,31 @@ import {
 } from 'drizzle/schema';
 import { ResourceKey, ResourceList } from 'src/rbac/utility';
 import {
+  effectiveGrantsFor,
   loadResourceTree,
+  loadUserGrants,
   missingPermissions,
 } from 'src/rbac/permission-hierarchy';
 
 const MULTIPLE_RESOURCE_KEYS: ResourceKey[] = [
   'Course',
+  'Bootcamp',
+  'Curriculum',
+  'Module',
+  'Chapter',
+  'Student',
+  'Batch',
+  'Submission',
+  'Setting',
   'Question',
+  'Mcq',
+  'OpendEnded',
+  'CodingQuestion',
+  'Topic',
+  'User',
   'RolesAndPermission',
 ];
+const MULTIPLE_RESOURCE_KEY_SET = new Set<string>(MULTIPLE_RESOURCE_KEYS);
 
 @Injectable()
 export class PermissionsAllocationService {
@@ -48,69 +64,44 @@ export class PermissionsAllocationService {
         throw new NotFoundException('User not found');
       }
 
-      // ✅ Get user's role
-      const userRoleResult = await db
-        .select({ roleId: zuvyUserRolesAssigned.roleId })
-        .from(zuvyUserRolesAssigned)
-        .where(
-          and(
-            eq(zuvyUserRolesAssigned.userId, userId),
-            orgId !== null
-              ? eq(zuvyUserRolesAssigned.organizationId, orgId)
-              : isNull(zuvyUserRolesAssigned.organizationId),
-          ),
-        )
-        .limit(1);
+      // Resolve ALL tenant-scoped roles and effective (non-parent,
+      // ancestor-uncapped) grants for the user in this organization.
+      const [{ superAdmin, roleIds, grants }, tree] = await Promise.all([
+        loadUserGrants(userId, orgId),
+        loadResourceTree(),
+      ]);
 
-      if (!userRoleResult.length) {
+      const node = tree.get(resourceId);
+      if (!node || node.isParent) {
+        return { userId, roleId: roleIds[0] ?? null, permissions: {} };
+      }
+
+      if (superAdmin) {
+        const allPerms = await db
+          .select({ name: zuvyPermissions.name })
+          .from(zuvyPermissions)
+          .where(eq(zuvyPermissions.resourcesId, resourceId));
+        const permissions: Record<string, boolean> = {};
+        for (const perm of allPerms) {
+          permissions[`${perm.name}${node.key}`] = true;
+        }
+        return { userId, roleId: null, permissions };
+      }
+
+      if (!roleIds.length) {
         return { userId, roleId: null, permissions: {} };
       }
 
-      const userRoleId = userRoleResult[0].roleId;
-
-      // ✅ Fetch permissions
-      const userPermissionsResult = await db
-        .select({
-          permissionName: zuvyPermissions.name,
-          resourceId: zuvyPermissions.resourcesId,
-          resourceName: zuvyResources.name,
-        })
-        .from(zuvyPermissionsRoles)
-        .innerJoin(
-          zuvyPermissions,
-          eq(zuvyPermissionsRoles.permissionId, zuvyPermissions.id),
-        )
-        .innerJoin(
-          zuvyResources,
-          eq(zuvyPermissions.resourcesId, zuvyResources.id),
-        )
-        .where(
-          and(
-            eq(zuvyPermissionsRoles.roleId, userRoleId),
-            sql`${zuvyPermissionsRoles.orgId} IS NOT DISTINCT FROM ${orgId}`, // ✅ better handling
-            eq(zuvyPermissions.resourcesId, resourceId),
-          ),
-        );
-
-      // ✅ Build permissions object
+      // Same naming convention as getAllPermissions / ResourceList / PermissionsGuard.
       const permissions: Record<string, boolean> = {};
-
-      userPermissionsResult.forEach((perm) => {
-        const resourceName =
-          perm.resourceName === 'course'
-            ? 'Bootcamp'
-            : perm.resourceName === 'contentBank'
-              ? 'ContentBank'
-              : perm.resourceName;
-
-        const permissionKey = `${perm.permissionName}${resourceName.charAt(0).toUpperCase()}${resourceName.slice(1)}`;
-
-        permissions[permissionKey] = true;
-      });
+      for (const grant of effectiveGrantsFor(grants, tree)) {
+        if (grant.resourceId !== resourceId) continue;
+        permissions[`${grant.name}${node.key}`] = true;
+      }
 
       return {
         userId,
-        roleId: userRoleId,
+        roleId: roleIds[0],
         permissions,
       };
     } catch (err) {
@@ -143,59 +134,50 @@ export class PermissionsAllocationService {
         throw new NotFoundException('User not found');
       }
 
-      // ✅ Get user's role
-      const userRoleResult = await db
-        .select({ roleId: zuvyUserRolesAssigned.roleId })
-        .from(zuvyUserRolesAssigned)
-        .where(
-          and(
-            eq(zuvyUserRolesAssigned.userId, userId),
-            orgId !== null
-              ? eq(zuvyUserRolesAssigned.organizationId, orgId)
-              : isNull(zuvyUserRolesAssigned.organizationId),
-          ),
-        )
-        .limit(1);
+      // Resolve ALL tenant-scoped roles and effective (non-parent,
+      // ancestor-uncapped) grants across all resource groups.
+      const [{ superAdmin, roleIds, grants }, tree] = await Promise.all([
+        loadUserGrants(userId, orgId),
+        loadResourceTree(),
+      ]);
 
-      if (!userRoleResult.length) {
+      if (superAdmin) {
+        const allPerms = await db
+          .select({
+            permissionName: zuvyPermissions.name,
+            resourceKey: zuvyResources.key,
+          })
+          .from(zuvyPermissions)
+          .innerJoin(
+            zuvyResources,
+            eq(zuvyPermissions.resourcesId, zuvyResources.id),
+          )
+          .where(
+            and(
+              inArray(zuvyResources.key, MULTIPLE_RESOURCE_KEYS),
+              eq(zuvyResources.isParent, false),
+            ),
+          );
+        const permissions: Record<string, boolean> = {};
+        for (const perm of allPerms) {
+          permissions[`${perm.permissionName}${perm.resourceKey}`] = true;
+        }
+        return { userId, roleId: null, permissions };
+      }
+
+      if (!roleIds.length) {
         return { userId, roleId: null, permissions: {} };
       }
 
-      const userRoleId = userRoleResult[0].roleId;
-
-      // ✅ Fetch permissions (Drizzle returns array directly)
-      const userPermissionsResult = await db
-        .select({
-          permissionName: zuvyPermissions.name,
-          resourceKey: zuvyResources.key,
-        })
-        .from(zuvyPermissions)
-        .innerJoin(
-          zuvyResources,
-          eq(zuvyPermissions.resourcesId, zuvyResources.id),
-        )
-        .innerJoin(
-          zuvyPermissionsRoles,
-          eq(zuvyPermissions.id, zuvyPermissionsRoles.permissionId),
-        )
-        .where(
-          and(
-            eq(zuvyPermissionsRoles.roleId, userRoleId),
-            sql`${zuvyPermissionsRoles.orgId} IS NOT DISTINCT FROM ${orgId}`,
-            inArray(zuvyResources.key, MULTIPLE_RESOURCE_KEYS),
-            // Every real resource; parent rows only group them in Role
-            // Management and never pass a permission check.
-            eq(zuvyResources.isParent, false),
-          ),
-        );
-
-      // Same naming as getAllPermissions / ResourceList: viewMcq, editTopic, ...
+      // Same naming as getAllPermissions / ResourceList: viewBootcamp, viewCurriculum, viewMcq, ...
       const permissions: Record<string, boolean> = {};
-      userPermissionsResult.forEach((perm) => {
-        permissions[`${perm.permissionName}${perm.resourceKey}`] = true;
-      });
+      for (const grant of effectiveGrantsFor(grants, tree)) {
+        const node = tree.get(grant.resourceId);
+        if (!node || !MULTIPLE_RESOURCE_KEY_SET.has(node.key)) continue;
+        permissions[`${grant.name}${node.key}`] = true;
+      }
 
-      return { userId, roleId: userRoleId, permissions };
+      return { userId, roleId: roleIds[0], permissions };
     } catch (err) {
       this.logger.error(
         `Error in getUserPermissionsForMultipleResources for user ${userId}:`,
@@ -238,45 +220,24 @@ export class PermissionsAllocationService {
         throw new NotFoundException('Resource not found');
       }
 
-      // Role-based permission check
-      const rolePermission = await db
-        .select({
-          permissionId: zuvyPermissions.id,
-          permissionName: zuvyPermissions.name,
-          resourceName: zuvyResources.name,
-          roleName: zuvyUserRoles.name,
-          permissionType: sql<string>`'role_based'`,
-        })
-        .from(zuvyPermissions)
-        .innerJoin(
-          zuvyResources,
-          eq(zuvyPermissions.resourcesId, zuvyResources.id),
-        )
-        .innerJoin(
-          zuvyPermissionsRoles,
-          eq(zuvyPermissions.id, zuvyPermissionsRoles.permissionId),
-        )
-        .innerJoin(
-          zuvyUserRoles,
-          eq(zuvyPermissionsRoles.roleId, zuvyUserRoles.id),
-        )
-        .innerJoin(
-          zuvyUserRolesAssigned,
-          eq(zuvyUserRoles.id, zuvyUserRolesAssigned.roleId),
-        )
-        .where(
-          and(
-            eq(zuvyUserRolesAssigned.userId, BigInt(userId)),
-            orgId !== null
-              ? eq(zuvyUserRolesAssigned.organizationId, orgId)
-              : isNull(zuvyUserRolesAssigned.organizationId),
-            orgId !== null
-              ? eq(zuvyPermissionsRoles.orgId, orgId)
-              : isNull(zuvyPermissionsRoles.orgId),
-            eq(zuvyResources.id, resourceId),
-            eq(zuvyPermissions.name, permissionName),
-          ),
-        );
+      // Role-based permission check using the shared hierarchical rules
+      // (non-parent, tenant-scoped, ancestor-capped, super_admin aware).
+      const [{ superAdmin, grants }, tree] = await Promise.all([
+        loadUserGrants(userId, orgId),
+        loadResourceTree(),
+      ]);
+      const matchingEffective = effectiveGrantsFor(grants, tree).filter(
+        (g) =>
+          g.resourceId === resourceId &&
+          g.name.toLowerCase() === permissionName.toLowerCase(),
+      );
+      const rolePermission = matchingEffective.map((g) => ({
+        permissionName: g.name,
+        resourceId: g.resourceId,
+        resourceName: resourceCheck[0].name,
+        roleId: g.roleId,
+        permissionType: 'role_based',
+      }));
 
       // Extra permission check
       const extraPermission = await db
@@ -307,7 +268,7 @@ export class PermissionsAllocationService {
           ),
         );
 
-      const hasRolePermission = rolePermission.length > 0;
+      const hasRolePermission = superAdmin || rolePermission.length > 0;
       const hasExtraPermission = extraPermission.length > 0;
       const hasPermission = hasRolePermission || hasExtraPermission;
 

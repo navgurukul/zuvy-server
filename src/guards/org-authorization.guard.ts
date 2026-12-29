@@ -14,6 +14,7 @@ import {
   zuvyOrganizations,
 } from '../../drizzle/schema';
 import { SKIP_ORG_CHECK_KEY } from 'src/rbac/decorators/skip-org-check.decorator';
+import { userBelongsToOrg } from 'src/rbac/permission-hierarchy';
 
 @Injectable()
 export class OrgAuthorizationGuard implements CanActivate {
@@ -73,19 +74,10 @@ export class OrgAuthorizationGuard implements CanActivate {
     const targetOrgName = targetOrg?.title || `orgId ${requestOrgId}`;
 
     // Check: Verify user actually belongs to the target org in the database
-    const userId = Number(user.id);
-    const membership = await db
-      .select({ id: zuvyUserRolesAssigned.id })
-      .from(zuvyUserRolesAssigned)
-      .where(
-        and(
-          eq(zuvyUserRolesAssigned.userId, BigInt(userId)),
-          eq(zuvyUserRolesAssigned.organizationId, requestOrgId),
-        ),
-      )
-      .limit(1);
+    // (including legacy NULL organization_id assignments whose role belongs to target org).
+    const belongs = await userBelongsToOrg(user.id, requestOrgId);
 
-    if (membership.length === 0) {
+    if (!belongs) {
       if (await this.isStudentEnrolledInOrg(user, userRolesSet, requestOrgId)) {
         return true;
       }

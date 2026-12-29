@@ -116,6 +116,12 @@ export const ResourceList = {
     delete: 'deleteRolesAndPermission',
     assign: 'assignRolesAndPermission',
   },
+  curriculum: {
+    read: 'viewCurriculum',
+    create: 'createCurriculum',
+    edit: 'editCurriculum',
+    delete: 'deleteCurriculum',
+  },
   module: {
     read: 'viewModule',
     create: 'createModule',

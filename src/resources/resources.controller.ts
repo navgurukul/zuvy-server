@@ -38,7 +38,7 @@ export class ResourcesController {
   constructor(private readonly resourcesService: ResourcesService) {}
 
   @Post()
-  @RequirePermissions('create_resource')
+  @RequirePermissions('createRolesAndPermission')
   @ApiOperation({
     summary: 'Create a new resource',
     description:
@@ -89,7 +89,7 @@ export class ResourcesController {
   }
 
   @Get()
-  @RequirePermissions('read_resource')
+  @RequirePermissions('viewRolesAndPermission')
   @ApiOperation({
     summary: 'Get all resources',
     description: 'Retrieves all resources from the system',
@@ -119,7 +119,7 @@ export class ResourcesController {
   }
 
   @Get(':id')
-  @RequirePermissions('read_resource')
+  @RequirePermissions('viewRolesAndPermission')
   @ApiOperation({
     summary: 'Get resource by ID',
     description: 'Retrieves a specific resource by its ID',
@@ -170,7 +170,7 @@ export class ResourcesController {
   }
 
   @Put(':id')
-  @RequirePermissions('update_resource')
+  @RequirePermissions('editRolesAndPermission')
   @ApiOperation({
     summary: 'Update a resource',
     description: 'Updates an existing resource with new data',
@@ -241,7 +241,7 @@ export class ResourcesController {
   }
 
   @Delete(':id')
-  @RequirePermissions('delete_resource')
+  @RequirePermissions('deleteRolesAndPermission')
   @ApiOperation({
     summary: 'Delete a resource',
     description: 'Deletes a specific resource by its ID',

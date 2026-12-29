@@ -10,7 +10,10 @@ import {
   ALLOW_LEARNERS_KEY,
   PERMISSIONS_KEY,
 } from '../decorators/require-permissions.decorator';
-import { findMissingPermissions } from '../permission-hierarchy';
+import {
+  findMissingPermissions,
+  userBelongsToOrg,
+} from '../permission-hierarchy';
 import { IS_PUBLIC_KEY } from 'src/auth/decorators/public.decorator';
 import { db } from 'src/db/index';
 import {
@@ -293,18 +296,7 @@ export class PermissionsGuard implements CanActivate {
     orgId: number,
     message = 'No permission to access this organization',
   ): Promise<void> {
-    const [membership] = await db
-      .select({ id: zuvyUserRolesAssigned.id })
-      .from(zuvyUserRolesAssigned)
-      .where(
-        and(
-          eq(zuvyUserRolesAssigned.userId, this.toBigIntId(userId)),
-          eq(zuvyUserRolesAssigned.organizationId, orgId),
-        ),
-      )
-      .limit(1);
-
-    if (!membership) {
+    if (!(await userBelongsToOrg(userId, orgId))) {
       throw new ForbiddenException(message);
     }
   }
