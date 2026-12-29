@@ -16,6 +16,10 @@ import {
   zuvyUserRolesAssigned,
 } from 'drizzle/schema';
 import { ResourceKey, ResourceList } from 'src/rbac/utility';
+import {
+  loadResourceTree,
+  missingPermissions,
+} from 'src/rbac/permission-hierarchy';
 
 const MULTIPLE_RESOURCE_KEYS: ResourceKey[] = [
   'Course',
@@ -407,15 +411,15 @@ export class PermissionsAllocationService {
       const roleIds = roles.map((r) => r.id);
 
       const permissionsWithRoles = await db
-        .select({ action: zuvyPermissions.name, key: zuvyResources.key })
+        .select({
+          roleId: zuvyPermissionsRoles.roleId,
+          resourceId: zuvyPermissions.resourcesId,
+          name: zuvyPermissions.name,
+        })
         .from(zuvyPermissions)
         .innerJoin(
           zuvyPermissionsRoles,
           eq(zuvyPermissionsRoles.permissionId, zuvyPermissions.id),
-        )
-        .innerJoin(
-          zuvyResources,
-          eq(zuvyPermissions.resourcesId, zuvyResources.id),
         )
         .where(
           and(
@@ -426,14 +430,14 @@ export class PermissionsAllocationService {
           ),
         );
 
-      const assignedPermissions: string[] = permissionsWithRoles.map(
-        (r) => `${r.action}${r.key}`,
+      const tree = await loadResourceTree();
+      const missingSet = new Set(
+        missingPermissions(targetPermissions, permissionsWithRoles, tree),
       );
-
-      const filteredPermissions = await this.formatPermissionsAndCompare(
-        assignedPermissions,
-        targetPermissions,
-      );
+      const filteredPermissions: Record<string, boolean> = {};
+      for (const target of targetPermissions) {
+        filteredPermissions[target] = !missingSet.has(target);
+      }
 
       return { permissions: filteredPermissions };
     } catch (err) {

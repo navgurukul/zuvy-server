@@ -375,7 +375,7 @@ export class AdminAssessmentController {
     );
   }
 
-  @RequirePermissions('reattemptSubmission')
+  @RequirePermissions('editSubmission')
   @Post('assessment/approve-reattempt')
   @ApiOperation({ summary: 'Approve re-attempt for an assessment submission' })
   @ApiBearerAuth('JWT-auth')
@@ -407,7 +407,7 @@ export class AdminAssessmentController {
     }
   }
 
-  @RequirePermissions('reattemptSubmission')
+  @RequirePermissions('editSubmission')
   @Delete('assessment/reject-reattempt')
   @ApiOperation({ summary: 'Reject re-attempt for an assessment submission' })
   @ApiBearerAuth('JWT-auth')

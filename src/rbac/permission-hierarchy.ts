@@ -203,6 +203,7 @@ async function loadUserGrants(
     .select({
       roleId: zuvyUserRolesAssigned.roleId,
       roleName: zuvyUserRoles.name,
+      roleOrgId: zuvyUserRoles.orgId,
       organizationId: zuvyUserRolesAssigned.organizationId,
     })
     .from(zuvyUserRolesAssigned)
@@ -224,29 +225,37 @@ async function loadUserGrants(
 
   if (
     assigned.some(
-      (row) => row.organizationId === null && row.roleName === 'super_admin',
+      (row) =>
+        row.organizationId === null &&
+        row.roleOrgId === null &&
+        row.roleName === 'super_admin',
     )
   ) {
     return { superAdmin: true, grants: [] };
   }
 
-  // Tenant isolation: only roles assigned in this organization, and only
-  // grants saved for this organization.
+  // Tenant isolation: only roles assigned in this organization (or assigned
+  // with NULL organization_id while belonging to this organization itself,
+  // never a different org's role with the same name), and only grants saved
+  // for this organization.
   const roleIds = [
     ...new Set(
       assigned
         .filter((row) =>
           orgId !== null
-            ? row.organizationId === orgId
-            : row.organizationId === null,
+            ? row.organizationId === orgId ||
+              (row.organizationId === null && row.roleOrgId === orgId)
+            : row.organizationId === null && row.roleOrgId === null,
         )
         .map((row) => row.roleId),
     ),
   ];
-  if (!roleIds.length) return { superAdmin: false, grants: [] };
+  if (!roleIds.length) {
+    return { superAdmin: false, grants: [] };
+  }
 
   const grants = await db
-    .select({
+    .selectDistinct({
       roleId: zuvyPermissionsRoles.roleId,
       resourceId: zuvyPermissions.resourcesId,
       name: zuvyPermissions.name,

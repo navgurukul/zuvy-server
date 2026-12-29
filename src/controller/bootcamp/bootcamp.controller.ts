@@ -61,7 +61,7 @@ import {
 export class BootcampController {
   constructor(private bootcampService: BootcampService) {}
 
-  @RequirePermissions('viewCourse')
+  @RequirePermissions('viewBootcamp')
   @AllowLearners()
   @Get('/all/:orgId')
   //
@@ -156,7 +156,7 @@ export class BootcampController {
     return res;
   }
 
-  @RequirePermissions('createCourse')
+  @RequirePermissions('createBootcamp')
   @Post('/')
   @ApiOperation({ summary: 'Create the new bootcamp' })
   @ApiBearerAuth('JWT-auth')
@@ -176,7 +176,7 @@ export class BootcampController {
     return res;
   }
 
-  @RequirePermissions('editCourse')
+  @RequirePermissions('editSetting')
   @Put('/bootcampSetting/:bootcampId')
   @ApiOperation({ summary: 'Update the bootcamp setting' })
   @ApiBearerAuth('JWT-auth')
@@ -261,7 +261,7 @@ export class BootcampController {
     return res;
   }
 
-  @RequirePermissions('deleteCourse')
+  @RequirePermissions('deleteBootcamp')
   @Delete('/:id')
   @ApiOperation({ summary: 'Delete the bootcamp' })
   @ApiBearerAuth('JWT-auth')

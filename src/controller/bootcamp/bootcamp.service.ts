@@ -449,6 +449,11 @@ export class BootcampService {
         ResourceList.course.read,
         ResourceList.course.edit,
         ResourceList.course.delete,
+        // Course Studio's Bootcamp child resource in Role Management.
+        ResourceList.bootcamp.create,
+        ResourceList.bootcamp.read,
+        ResourceList.bootcamp.edit,
+        ResourceList.bootcamp.delete,
         ResourceList.question.read,
         // Question Bank's resources in Role Management (QuestionBankParent).
         ResourceList.mcq.read,
@@ -473,6 +478,20 @@ export class BootcampService {
       const totalCount = totalCountQuery[0].count;
       const totalPages = Math.ceil(totalCount / limit);
       const allPermissions = permissionResult?.permissions || {};
+      // Mirror Course Studio -> Bootcamp grants onto the legacy *Course keys
+      // so existing clients keep showing actions without weakening backend guards.
+      allPermissions[ResourceList.course.create] =
+        allPermissions[ResourceList.course.create] === true ||
+        allPermissions[ResourceList.bootcamp.create] === true;
+      allPermissions[ResourceList.course.read] =
+        allPermissions[ResourceList.course.read] === true ||
+        allPermissions[ResourceList.bootcamp.read] === true;
+      allPermissions[ResourceList.course.edit] =
+        allPermissions[ResourceList.course.edit] === true ||
+        allPermissions[ResourceList.bootcamp.edit] === true;
+      allPermissions[ResourceList.course.delete] =
+        allPermissions[ResourceList.course.delete] === true ||
+        allPermissions[ResourceList.bootcamp.delete] === true;
       // The client shows the Question Bank tab on viewQuestion. Question is no
       // longer in the Question Bank group, so viewing any of its resources
       // counts too.
@@ -620,6 +639,7 @@ export class BootcampService {
       }
       const targetPermissions = [
         ResourceList.course.edit,
+        ResourceList.bootcamp.edit,
         ResourceList.module.read,
         ResourceList.batch.read,
         ResourceList.student.read,
@@ -631,6 +651,11 @@ export class BootcampService {
         targetPermissions,
         orgId,
       );
+      if (grantedPermissions?.permissions) {
+        grantedPermissions.permissions[ResourceList.course.edit] =
+          grantedPermissions.permissions[ResourceList.course.edit] === true ||
+          grantedPermissions.permissions[ResourceList.bootcamp.edit] === true;
+      }
       return [
         null,
         {
@@ -813,15 +838,27 @@ export class BootcampService {
       }
       const targetPermissions = [
         ResourceList.setting.read,
+        ResourceList.setting.edit,
         ResourceList.course.delete,
+        ResourceList.bootcamp.delete,
         ResourceList.module.lock,
         ResourceList.course.edit,
+        ResourceList.bootcamp.edit,
       ];
       const grantedPermissions = await this.rbacService.getAllPermissions(
         roleName,
         targetPermissions,
         orgId,
       );
+      if (grantedPermissions?.permissions) {
+        grantedPermissions.permissions[ResourceList.course.edit] =
+          grantedPermissions.permissions[ResourceList.course.edit] === true ||
+          grantedPermissions.permissions[ResourceList.bootcamp.edit] === true ||
+          grantedPermissions.permissions[ResourceList.setting.edit] === true;
+        grantedPermissions.permissions[ResourceList.course.delete] =
+          grantedPermissions.permissions[ResourceList.course.delete] === true ||
+          grantedPermissions.permissions[ResourceList.bootcamp.delete] === true;
+      }
       if (
         typeOfBootcamp == 'Public'.toLowerCase() ||
         typeOfBootcamp == 'Private'.toLowerCase() ||
@@ -902,15 +939,27 @@ export class BootcampService {
       }
       const targetPermissions = [
         ResourceList.setting.read,
+        ResourceList.setting.edit,
         ResourceList.course.delete,
+        ResourceList.bootcamp.delete,
         ResourceList.module.lock,
         ResourceList.course.edit,
+        ResourceList.bootcamp.edit,
       ];
       const grantedPermissions = await this.rbacService.getAllPermissions(
         roleName,
         targetPermissions,
         orgId,
       );
+      if (grantedPermissions?.permissions) {
+        grantedPermissions.permissions[ResourceList.course.edit] =
+          grantedPermissions.permissions[ResourceList.course.edit] === true ||
+          grantedPermissions.permissions[ResourceList.bootcamp.edit] === true ||
+          grantedPermissions.permissions[ResourceList.setting.edit] === true;
+        grantedPermissions.permissions[ResourceList.course.delete] =
+          grantedPermissions.permissions[ResourceList.course.delete] === true ||
+          grantedPermissions.permissions[ResourceList.bootcamp.delete] === true;
+      }
       return [
         null,
         {
