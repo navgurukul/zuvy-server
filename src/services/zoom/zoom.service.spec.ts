@@ -287,6 +287,165 @@ describe('ZoomService — waiting room "invited only" policy', () => {
     });
   });
 
+  describe('mentorship meetings: join any time, no waiting room, registration on (people are pre-registered)', () => {
+    const OPEN = {
+      waiting_room: false,
+      join_before_host: true,
+      jbh_time: 0,
+      approval_type: 0,
+      registrants_confirmation_email: false,
+      registrants_email_notification: false,
+    };
+    const hostEmail = 'mentor@example.com';
+    beforeEach(() => {
+      mockedAxios.post.mockImplementation(((url: string) => {
+        if (url.includes('oauth/token')) {
+          return Promise.resolve({
+            data: { access_token: 'fake-token', expires_in: 3600 },
+          });
+        }
+        return Promise.resolve({
+          data: {
+            id: 777,
+            host_email: hostEmail,
+            join_url: 'https://zoom.us/j/777',
+            start_url: 'https://zoom.us/s/777',
+          },
+        });
+      }) as any);
+    });
+
+    it("createMeetingForUser with accessPolicy 'open' sends and re-applies the mentorship settings, never the waiting room", async () => {
+      await service.createMeetingForUser(
+        hostEmail,
+        {
+          topic: 'Mentorship',
+          type: 2,
+          start_time: '2026-01-01T00:00:00Z',
+          duration: 30,
+          timezone: 'UTC',
+        } as any,
+        { accessPolicy: 'open' },
+      );
+      const createPost = findCall(
+        mockedAxios.post.mock.calls as PostCall[],
+        `/users/${encodeURIComponent(hostEmail)}/meetings`,
+      );
+      expect(createPost![1].settings).toMatchObject(OPEN);
+      expect(createPost![1].settings.waiting_room_options).toBeUndefined();
+      const meetingPatch = findCall(
+        mockedAxios.patch.mock.calls as PatchCall[],
+        '/meetings/777',
+      );
+      expect(meetingPatch![1]).toEqual({ settings: OPEN });
+    });
+
+    it('reaffirmMentorMeetingAccessSettings: no PATCH when already set (no webhook loop), returns the join link', async () => {
+      // A meeting from the brief "registration off" build (approval_type 2)
+      // counts as drifted: registration must be back on.
+      mockedAxios.get.mockResolvedValueOnce({
+        data: {
+          join_url: 'https://zoom.us/j/9',
+          settings: { ...OPEN, approval_type: 2 },
+        },
+      } as any);
+      await service.reaffirmMentorMeetingAccessSettings('9');
+      expect(
+        findCall(
+          mockedAxios.patch.mock.calls as PatchCall[],
+          '/meetings/9',
+        )![1],
+      ).toEqual({ settings: OPEN });
+      jest.clearAllMocks();
+      mockedAxios.post.mockResolvedValue({
+        data: { access_token: 'fake-token', expires_in: 3600 },
+      } as any);
+
+      mockedAxios.get.mockResolvedValue({
+        data: { join_url: 'https://zoom.us/j/1', settings: { ...OPEN } },
+      } as any);
+      const out = await service.reaffirmMentorMeetingAccessSettings('1');
+      expect(out).toEqual({
+        success: true,
+        data: { joinUrl: 'https://zoom.us/j/1' },
+      });
+      expect(
+        findCall(mockedAxios.patch.mock.calls as PatchCall[], '/meetings/1'),
+      ).toBeUndefined();
+    });
+
+    it('reaffirmMentorMeetingAccessSettings: moves an older waiting-room meeting onto the mentorship settings', async () => {
+      mockedAxios.get.mockResolvedValue({
+        data: {
+          join_url: 'https://zoom.us/j/2',
+          settings: {
+            waiting_room: true,
+            join_before_host: false,
+            approval_type: 0,
+          },
+          // (older bookings: waiting room on, no join before host)
+        },
+      } as any);
+      const out = await service.reaffirmMentorMeetingAccessSettings('2');
+      expect(out.success).toBe(true);
+      expect(
+        findCall(
+          mockedAxios.patch.mock.calls as PatchCall[],
+          '/meetings/2',
+        )![1],
+      ).toEqual({ settings: OPEN });
+    });
+
+    it('addAlternativeHost keeps existing alternative hosts, adds the admin once, sends no email', async () => {
+      mockedAxios.get.mockResolvedValue({
+        data: {
+          join_url: 'https://zoom.us/j/3',
+          settings: { alternative_hosts: 'a@x.org' },
+        },
+      } as any);
+      const out = await service.addAlternativeHost('3', 'Ops@Zuvy.org');
+      expect(out).toEqual({
+        success: true,
+        data: { joinUrl: 'https://zoom.us/j/3' },
+      });
+      expect(
+        findCall(
+          mockedAxios.patch.mock.calls as PatchCall[],
+          '/meetings/3',
+        )![1],
+      ).toEqual({
+        settings: {
+          alternative_hosts: 'a@x.org;Ops@Zuvy.org',
+          alternative_hosts_email_notification: false,
+        },
+      });
+
+      jest.clearAllMocks();
+      mockedAxios.post.mockResolvedValue({
+        data: { access_token: 'fake-token', expires_in: 3600 },
+      } as any);
+      mockedAxios.get.mockResolvedValue({
+        data: {
+          join_url: 'https://zoom.us/j/3',
+          settings: { alternative_hosts: 'a@x.org;ops@zuvy.org' },
+        },
+      } as any);
+      await service.addAlternativeHost('3', 'Ops@Zuvy.org');
+      expect(mockedAxios.patch).not.toHaveBeenCalled();
+    });
+
+    it('getUserZak reports failure (no throw) when the app lacks the scope', async () => {
+      mockedAxios.get.mockRejectedValue({
+        response: {
+          data: { message: 'Invalid access token, does not contain scopes' },
+        },
+      });
+      await expect(service.getUserZak('ops@zuvy.org')).resolves.toMatchObject({
+        success: false,
+      });
+    });
+  });
+
   describe('reaffirmMeetingWaitingRoomSettings (cheap, meeting-scoped drift correction)', () => {
     it('skips the PATCH entirely when the meeting is already correct — prevents an infinite webhook loop', async () => {
       // If Zoom fires meeting.updated on any PATCH (not just human edits),

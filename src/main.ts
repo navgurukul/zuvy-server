@@ -17,6 +17,8 @@ async function bootstrap() {
     origin: '*',
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
     credentials: true,
+    // So the browser can read the server's file name on CSV downloads
+    exposedHeaders: ['Content-Disposition'],
   };
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
@@ -25,6 +27,8 @@ async function bootstrap() {
 
   app.use(
     bodyParser.json({
+      // Large chapter saves and bulk uploads (#828); the default is 100 KB
+      limit: '10mb',
       verify: (req: any, _res, buf) => {
         req.rawBody = buf.toString();
       },

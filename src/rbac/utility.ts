@@ -55,6 +55,13 @@ export enum Role {
   INSTRUCTOR = 'instructor',
 }
 
+// Mentorship is the only course-scoped resource: its role assignments are
+// stored per course (zuvy_permissions_roles.bootcamp_id).
+export const MENTORSHIP_RESOURCE_KEY = 'Mentorship';
+// Permission names are "<action><resource key>" (see
+// PermissionsAllocationService.getAllPermissions): 'view' on Mentorship.
+export const VIEW_MENTORSHIP_PERMISSION = `view${MENTORSHIP_RESOURCE_KEY}`;
+
 // utils/resource-keys.ts (single source of truth)
 export const ResourceKeys = [
   'Course',

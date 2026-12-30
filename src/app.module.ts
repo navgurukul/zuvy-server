@@ -50,6 +50,8 @@ import { LeaderboardModule } from './controller/leaderboard/leaderboard.module';
 import { StudentAuthModule } from './student-auth/student-auth.module';
 import { SchoolsModule } from './schools/schools.module';
 import { GmailMonitorModule } from './services/gmail-monitor/gmail-monitor.module';
+import { AfeReportModule } from './afe-report/afe-report.module';
+import { ReadingDisplayModule } from './reading-display/reading-display.module';
 
 let { GOOGLE_CLIENT_ID, GOOGLE_SECRET, GOOGLE_REDIRECT_URI, JWT_SECRET_KEY } =
   process.env;
@@ -102,6 +104,8 @@ let { GOOGLE_CLIENT_ID, GOOGLE_SECRET, GOOGLE_REDIRECT_URI, JWT_SECRET_KEY } =
     StudentAuthModule,
     SchoolsModule,
     GmailMonitorModule,
+    AfeReportModule,
+    ReadingDisplayModule,
   ],
 
   providers: [

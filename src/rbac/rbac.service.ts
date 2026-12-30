@@ -28,12 +28,14 @@ export class RbacService {
     roleName: string[],
     targetPermissions: string[],
     orgId: number | null,
+    bootcampId?: number | null,
   ): Promise<any> {
     try {
       return await this.permissionAllocationService.getAllPermissions(
         roleName,
         targetPermissions,
         orgId,
+        bootcampId,
       );
     } catch (err) {
       this.logger.error('Error retrieving all permissions:', err);
@@ -47,7 +49,7 @@ export class RbacService {
     orgId: number | null,
   ): Promise<any> {
     try {
-      await this.permissionAllocationService.getUserPermissionsByResource(
+      return await this.permissionAllocationService.getUserPermissionsByResource(
         userId,
         resourceId,
         orgId,

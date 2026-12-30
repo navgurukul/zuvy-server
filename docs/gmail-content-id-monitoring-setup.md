@@ -27,7 +27,7 @@ This is the step-by-step checklist to actually turn on the feature built in
   delayed or dropped).
 - `GmailMonitorController` — `POST /webhooks/gmail/notifications`, verifies the Pub/Sub push's
   OIDC token (signature + audience + the specific service account) before processing anything.
-- Two new tables (migration `0046`): `zuvy_gmail_watch_state` (tracks the current watch) and
+- Two new tables (migration `0066`): `zuvy_gmail_watch_state` (tracks the current watch) and
   `zuvy_youtube_violation_emails` (logs every candidate email — audit-only for now, not
   alerting, since the email format is a reverse-engineered heuristic, not an official spec).
 

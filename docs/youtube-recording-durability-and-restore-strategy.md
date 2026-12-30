@@ -71,7 +71,7 @@ designs miss:
 ## 3. What's already shipped
 
 Implemented in `recording-worker.service.ts` / `recording-s3.service.ts`
-(migration `0041`):
+(migration `0060`):
 
 - S3 upload (checksum-verified via SHA-256, single-PUT or resumable
   multipart) happens **before** YouTube upload, serially.
@@ -113,10 +113,10 @@ error: new row for relation "zuvy_session_recordings" violates check constraint 
 `chk_recording_status` (`main.zuvy_session_recordings`) was defined before this feature
 existed and only allowed the original state list; the S3 pipeline introduces three new
 `status` values (`S3_UPLOADED`, `PROCESSING_YOUTUBE_UPLOAD`, `YOUTUBE_PROCESSING`) that
-migration `0041` never added to it — migration `0041`/`0042` only ever ran
+migration `0060` never added to it — migration `0060`/`0061` only ever ran
 `ALTER TABLE ... ADD COLUMN`, never touched this constraint. **Every job would have hit
 this the moment it reached the S3 leg**, regardless of anything else being configured
-correctly. Fixed via migration `0043_fix_recording_status_check_constraint.sql`
+correctly. Fixed via migration `0062_fix_recording_status_check_constraint.sql`
 (drop + recreate the constraint with the three values added — additive only, no data
 touched). Confirmed via `SHOW search_path` that only the `main` schema copy of this table
 is live for this app; `stage_template.zuvy_session_recordings` carries the same stale
@@ -124,11 +124,11 @@ constraint but is on a schema this app never queries, so it was left alone.
 `zuvy_mentor_session_recordings` has no equivalent CHECK constraint at all, so mentor
 recordings were never affected by this specific bug.
 
-**Third and fourth bugs, same day:** migration `0043` above missed a fourth new status
+**Third and fourth bugs, same day:** migration `0062` above missed a fourth new status
 value — `PROCESSING_S3_UPLOAD`, the transient state `pickJob()` sets while moving a
 `MERGED` row forward — so the identical constraint violation recurred on the very next
 test (session 2218 / job 2097), immediately after "Merge completed and verified."
-Fixed via migration `0044_add_missing_processing_s3_upload_status.sql`. Separately,
+Fixed via migration `0063_add_missing_processing_s3_upload_status.sql`. Separately,
 `auditS3Coverage()` unconditionally selected both `session_id` and `mentor_booking_id`
 from whichever table it was auditing, but those columns are mutually exclusive between
 `zuvy_session_recordings` and `zuvy_mentor_session_recordings` — it failed every run
@@ -279,7 +279,6 @@ Four told a clear, previously-unknown story:
   Studio, and the full recovery chain was run manually (mirroring
   `runYoutubeHealthCheckRotation()` → `initiateRestoreForRow()` → `pollAndCompleteRestores()`
   exactly) —
-
   1. `videos.list` on the deleted video's ID correctly returned zero items — the
      unambiguous "lost" signal §5.1 relies on.
   2. `RestoreObjectCommand` against the real `zuvy-prod` Glacier object succeeded
@@ -329,7 +328,7 @@ different, and the original handling got it wrong in two ways at once, not just
   the last wasted retry attempt happened to hit).
 
 **Fixed by treating this as its own terminal category** (migration
-`0045_add_youtube_rejection_tracking.sql`, new `youtube_rejection_reason` column):
+`0065_add_youtube_rejection_tracking.sql`, new `youtube_rejection_reason` column):
 `verifyYoutubeProcessing()` no longer throws for `uploadStatus: 'rejected'` — it goes
 straight to `PERMANENT_FAILED` with the reason captured, **never touching
 `retry_count`**, and — since the S3 copy already exists — immediately kicks off a
@@ -717,7 +716,7 @@ $0/month at this org's volume.**
   Cloud Function/Run service) avoids introducing any separate serverless cost
   category entirely.
 
-**Status (2026-10-05): code built** — `src/services/gmail-monitor/` (migration `0046`,
+**Status (2026-10-05): code built** — `src/services/gmail-monitor/` (migration `0066`,
 `GmailMonitorService`, `GmailMonitorController`), compiling clean, wired into `AppModule`'s
 `imports` only (not `providers` — learned from §9's duplicate-instance bug). Runs in
 audit-only mode as planned: every candidate email is logged to

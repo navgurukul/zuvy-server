@@ -11,8 +11,8 @@ this — do these in order, since later steps assume earlier ones are done:
 1. **IAM — not connected.** A live test call against `zuvy-prod` using this app's actual credentials
    (`ZuvyBucketUser`) failed on every operation with `AccessDenied` — this user has no policy
    granting access to `zuvy-prod` at all yet.
-2. **Database — migrations not applied.** `0041_add_s3_recording_storage.sql` and
-   `0042_add_youtube_health_and_restore_tracking.sql` add the columns the code writes to
+2. **Database — migrations not applied.** `0060_add_s3_recording_storage.sql` and
+   `0061_add_youtube_health_and_restore_tracking.sql` add the columns the code writes to
    (`s3_bucket`, `s3_key`, `s3_verified`, `restore_status`, etc.) — none of them exist yet on the
    database this `.env` points at. **If you skip this and enable the upload flag anyway, every S3
    upload attempt fails immediately** on its first `UPDATE ... SET s3_bucket = ...` call (column
@@ -84,8 +84,8 @@ this — do these in order, since later steps assume earlier ones are done:
 - [ ] Apply both migrations directly against the target database (they're additive,
       `ADD COLUMN IF NOT EXISTS` — safe to run, zero data impact):
   ```bash
-  psql "$DATABASE_CONNECTION_STRING" -f drizzle/migrations/0041_add_s3_recording_storage.sql
-  psql "$DATABASE_CONNECTION_STRING" -f drizzle/migrations/0042_add_youtube_health_and_restore_tracking.sql
+  psql "$DATABASE_CONNECTION_STRING" -f drizzle/migrations/0060_add_s3_recording_storage.sql
+  psql "$DATABASE_CONNECTION_STRING" -f drizzle/migrations/0061_add_youtube_health_and_restore_tracking.sql
   ```
   (or via whatever connection method/host you normally use against this DB — same file, same `-f`
   flag either way.)

@@ -21,8 +21,9 @@ import {
   zuvyMentorSlotAvailability,
   zuvyMentorSlotBooking,
   zuvyMentorSessionRecordings,
+  zuvyStudentBookingMetrics,
 } from '../drizzle/schema';
-import { eq, asc } from 'drizzle-orm';
+import { eq, asc, desc } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 function getArg(name: string, fallback: string): string {
@@ -180,6 +181,56 @@ async function main() {
     return 'available';
   }
 
+  // Credit/quota status for every student who has ever booked a mentor
+  // session. Mirrors the exact logic in mentor-slot.service.ts's
+  // getStudentMetrics()/bookSlot() (remainingCredits = max(0, 3 - quotaUsed);
+  // canBookNow = !isQuotaExhausted && (!cooldownEndDate || now >= cooldownEndDate)) —
+  // there is no admin-facing endpoint for this today, only a student's own
+  // `GET /student/metrics`, so this read-only section is the only way to see
+  // every student's status in one place right now.
+  const studentCreditsRows = await db
+    .select({
+      userId: users.id,
+      name: users.name,
+      email: users.email,
+      totalBookings: zuvyStudentBookingMetrics.totalBookings,
+      quotaUsed: zuvyStudentBookingMetrics.quotaUsed,
+      lastBookingDate: zuvyStudentBookingMetrics.lastBookingDate,
+      quotaResetDate: zuvyStudentBookingMetrics.quotaResetDate,
+      cooldownEndDate: zuvyStudentBookingMetrics.cooldownEndDate,
+      isQuotaExhausted: zuvyStudentBookingMetrics.isQuotaExhausted,
+    })
+    .from(zuvyStudentBookingMetrics)
+    .innerJoin(users, eq(users.id, zuvyStudentBookingMetrics.userId))
+    .orderBy(desc(zuvyStudentBookingMetrics.lastBookingDate));
+
+  const studentCredits = studentCreditsRows.map((r) => {
+    const quotaUsed = r.quotaUsed ?? 0;
+    const remainingCredits = Math.max(0, 3 - quotaUsed);
+    const cooldownActive = !!(
+      r.cooldownEndDate && now < new Date(r.cooldownEndDate as any)
+    );
+    const canBookNow = !r.isQuotaExhausted && !cooldownActive;
+    return {
+      name: r.name,
+      email: r.email ?? '',
+      totalBookings: r.totalBookings ?? 0,
+      quotaUsed,
+      remainingCredits,
+      isQuotaExhausted: !!r.isQuotaExhausted,
+      cooldownEndDate: r.cooldownEndDate
+        ? new Date(r.cooldownEndDate as any).toISOString()
+        : null,
+      quotaResetDate: r.quotaResetDate
+        ? new Date(r.quotaResetDate as any).toISOString()
+        : null,
+      lastBookingDate: r.lastBookingDate
+        ? new Date(r.lastBookingDate as any).toISOString()
+        : null,
+      canBookNow,
+    };
+  });
+
   function monthOf(dateStr: string | null): string {
     if (!dateStr) return '';
     const d = new Date(dateStr);
@@ -242,7 +293,8 @@ async function main() {
   const mentorsWithSlots = new Set(
     rows
       .filter((r) => r.slot_id !== '')
-      .map((r) => `${r.mentor_id}:${r.organization_id}`),
+      // Distinct people: a mentor in two orgs is still one mentor.
+      .map((r) => r.mentor_id),
   );
   const slotsCreated = new Set(
     rows.filter((r) => r.slot_id !== '').map((r) => r.slot_id),
@@ -366,7 +418,7 @@ async function main() {
   }
 
   console.log(`\nMentor · org records: ${mentorOrgRecords.size}`);
-  console.log(`Have created a slot: ${mentorsWithSlots.size}`);
+  console.log(`Mentors who created a slot: ${mentorsWithSlots.size}`);
   console.log(`Slots created: ${slotsCreated}`);
   console.log(`Bookings made: ${bookingsMade}`);
   console.log(`Sessions completed: ${completed}`);
@@ -443,6 +495,7 @@ async function main() {
     pastUnbookedSlots,
     monthly,
     mentorSummary: Array.from(mentorSummary.values()),
+    studentCredits,
     rows,
   });
   fs.writeFileSync(htmlPath, html, 'utf-8');
@@ -487,6 +540,18 @@ function renderHtml(data: {
     recFailed: number;
     recMissing: number;
   }>;
+  studentCredits: Array<{
+    name: string;
+    email: string;
+    totalBookings: number;
+    quotaUsed: number;
+    remainingCredits: number;
+    isQuotaExhausted: boolean;
+    cooldownEndDate: string | null;
+    quotaResetDate: string | null;
+    lastBookingDate: string | null;
+    canBookNow: boolean;
+  }>;
   rows: Row[];
 }): string {
   const {
@@ -497,6 +562,7 @@ function renderHtml(data: {
     pastUnbookedSlots,
     monthly,
     mentorSummary,
+    studentCredits,
     rows,
   } = data;
 
@@ -549,6 +615,39 @@ function renderHtml(data: {
     )
     .join('');
 
+  function fmtDate(iso: string | null): string {
+    if (!iso) return '';
+    return new Date(iso).toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+
+  const studentsWithActivity = studentCredits.filter(
+    (s) => s.totalBookings > 0,
+  );
+  const studentsWithZeroActivity =
+    studentCredits.length - studentsWithActivity.length;
+
+  const studentCreditsRowsHtml = studentsWithActivity
+    .slice()
+    .sort((a, b) => a.remainingCredits - b.remainingCredits)
+    .map(
+      (s) => `<tr>
+    <td>${esc(s.name)}</td>
+    <td class="mono dim">${esc(s.email)}</td>
+    <td class="num">${s.totalBookings}</td>
+    <td class="num">${s.quotaUsed} / 3</td>
+    <td class="num">${s.remainingCredits}</td>
+    <td>${s.isQuotaExhausted ? '<span class="pill pill-missing">exhausted</span>' : '<span class="pill pill-done">ok</span>'}</td>
+    <td>${s.canBookNow ? '<span class="pill pill-done">yes</span>' : `<span class="pill pill-partial">no${s.cooldownEndDate ? ' — until ' + fmtDate(s.cooldownEndDate) : ''}</span>`}</td>
+    <td>${fmtDate(s.quotaResetDate)}</td>
+    <td>${fmtDate(s.lastBookingDate)}</td>
+  </tr>`,
+    )
+    .join('');
+
   const monthOptions = Array.from(
     new Set(rows.map((r) => r.month).filter(Boolean)),
   )
@@ -565,6 +664,20 @@ function renderHtml(data: {
   return '<span class="pill pill-partial">' + state.toLowerCase() + '</span>';
 }`;
   }
+
+  // Dark palette, used for a dark system setting and for an explicit dark
+  // choice in the viewer, so the viewer's light/dark toggle wins both ways.
+  const DARK_TOKENS = `
+    --bg:#10161b; --surface:#182228; --surface-2:#1c262d;
+    --ink:#e8edf0; --ink-soft:#a9b7c0; --ink-faint:#728089;
+    --line:#2c3941; --line-soft:#212c33;
+    --accent:#5cb8ac; --accent-ink:#07211d; --accent-soft:#173330; --accent-line:#2b5b53;
+    --done:#5dc78c; --done-soft:#123322; --done-line:#285e3d;
+    --partial:#dba646; --partial-soft:#33270e; --partial-line:#6b4f18;
+    --missing:#e2707d; --missing-soft:#3a181c; --missing-line:#6e2a33;
+    --shadow:0 1px 2px rgba(0,0,0,.4), 0 12px 32px -16px rgba(0,0,0,.6);
+    color-scheme:dark;
+  `;
 
   return `<!doctype html>
 <html lang="en">
@@ -584,17 +697,9 @@ function renderHtml(data: {
   --shadow:0 1px 2px rgba(20,30,35,.06), 0 10px 28px -14px rgba(20,30,35,.18);
 }
 @media (prefers-color-scheme: dark){
-  :root{
-    --bg:#10161b; --surface:#182228; --surface-2:#1c262d;
-    --ink:#e8edf0; --ink-soft:#a9b7c0; --ink-faint:#728089;
-    --line:#2c3941; --line-soft:#212c33;
-    --accent:#5cb8ac; --accent-ink:#07211d; --accent-soft:#173330; --accent-line:#2b5b53;
-    --done:#5dc78c; --done-soft:#123322; --done-line:#285e3d;
-    --partial:#dba646; --partial-soft:#33270e; --partial-line:#6b4f18;
-    --missing:#e2707d; --missing-soft:#3a181c; --missing-line:#6e2a33;
-    --shadow:0 1px 2px rgba(0,0,0,.4), 0 12px 32px -16px rgba(0,0,0,.6);
-  }
+  :root:not([data-theme="light"]){${DARK_TOKENS}}
 }
+:root[data-theme="dark"]{${DARK_TOKENS}}
 *{box-sizing:border-box;}
 body{ margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 'Segoe UI', system-ui, -apple-system, sans-serif; }
 .mono{ font-family:ui-monospace, Consolas, monospace; }
@@ -631,7 +736,9 @@ tr:last-child td{ border-bottom:none; }
 
 .controls{ display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px; align-items:center; }
 .controls input[type=search]{ flex:1; min-width:220px; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--surface); color:var(--ink); font-size:13px; }
-.controls select{ padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--surface); color:var(--ink); font-size:13px; }
+.controls select, .controls input[type=date]{ padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--surface); color:var(--ink); font-size:13px; }
+.controls label{ font-size:12px; color:var(--ink-faint); display:flex; align-items:center; gap:6px; }
+.controls .linkbtn{ font-size:12px; background:none; border:none; color:var(--accent); cursor:pointer; padding:4px; }
 .chip{ font-size:12px; padding:6px 13px; border-radius:20px; border:1px solid var(--line); background:var(--surface); color:var(--ink-soft); cursor:pointer; }
 .chip.active{ background:var(--accent); border-color:var(--accent); color:var(--accent-ink); }
 .count{ font-size:12px; color:var(--ink-faint); margin-left:auto; }
@@ -650,7 +757,7 @@ a{ color:var(--accent); }
 
   <div class="tiles">
     <div class="tile"><div class="n">${tiles.mentorOrgRecords}</div><div class="l">Mentor · org records</div></div>
-    <div class="tile"><div class="n">${tiles.mentorsWithSlots}</div><div class="l">Have created a slot</div></div>
+    <div class="tile"><div class="n">${tiles.mentorsWithSlots}</div><div class="l">Mentors who created a slot</div></div>
     <div class="tile"><div class="n">${tiles.slotsCreated}</div><div class="l">Slots created</div></div>
     <div class="tile"><div class="n">${tiles.bookingsMade}</div><div class="l">Bookings made</div></div>
     <div class="tile"><div class="n">${tiles.completed}</div><div class="l">Sessions completed</div></div>
@@ -699,10 +806,35 @@ a{ color:var(--accent); }
   </section>
 
   <section>
+    <h2>Student credits (booking quota)</h2>
+    <div class="callout">
+      <b>Every student who has actually booked a mentor session</b> — ${studentsWithActivity.length} of them, with their current quota status:
+      <ul>
+        <li>There is no admin screen for this today — a student can only see their own via <code>GET /student/metrics</code> — so this is currently the only place to see everyone's status at once.</li>
+        <li>Quota resets every 3 bookings within a rolling window; a student goes into a 21-day cooldown after using a credit and can't book again until <b>either</b> the cooldown ends <b>or</b> their quota resets, whichever the backend logic actually applies (see <code>canBook</code> in <code>mentor-slot.service.ts</code>).</li>
+        <li><b>${studentsWithZeroActivity}</b> other students have a quota record with zero bookings — that row gets created automatically the moment anyone opens the mentoring tab, regardless of whether they ever book a session, so those are omitted here as noise.</li>
+      </ul>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Student</th><th>Email</th>
+          <th class="num">Total bookings</th><th class="num">Quota used</th><th class="num">Remaining credits</th>
+          <th>Quota status</th><th>Can book now</th><th>Quota resets</th><th>Last booking</th>
+        </tr></thead>
+        <tbody>${studentCreditsRowsHtml}</tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
     <h2>Full detail — every slot &amp; booking</h2>
     <div class="controls">
-      <input type="search" id="search" placeholder="Search mentor or student name / email…" />
+      <input type="search" id="search" placeholder="Search mentor, student or date — e.g. akhil 17 nov, 17/11/2026, 2026-11-17, monday…" />
       <select id="monthFilter"><option value="">All months</option>${monthOptions}</select>
+      <label>From <input type="date" id="dateFrom" /></label>
+      <label>To <input type="date" id="dateTo" /></label>
+      <button class="linkbtn" id="clearDates" type="button">clear dates</button>
       <button class="chip active" data-filter="all">All</button>
       <button class="chip" data-filter="booked">Has a booking</button>
       <button class="chip" data-filter="completed">Completed</button>
@@ -712,8 +844,8 @@ a{ color:var(--accent); }
     <div class="table-wrap">
       <table id="detailTable">
         <thead><tr>
-          <th>Mentor</th><th>Org</th><th>Slot start</th><th>Duration</th><th>Slot status</th>
-          <th>Student</th><th>Session status</th><th>Recording</th>
+          <th>Mentor</th><th>Mentor email</th><th>Org</th><th>Slot start</th><th>Duration</th><th>Slot status</th>
+          <th>Student</th><th>Student email</th><th>Session status</th><th>Recording</th>
         </tr></thead>
         <tbody id="detailBody"></tbody>
       </table>
@@ -742,37 +874,87 @@ function esc(v) {
   return String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// All dates are shown and searched in IST, whatever the viewer's time zone.
+const IST = 'Asia/Kolkata';
+
 function fmt(v) {
   if (!v) return '';
   const d = new Date(v);
   if (isNaN(d.getTime())) return v;
-  return d.toLocaleString('en-IN', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' });
+  return d.toLocaleString('en-IN', { timeZone: IST, day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' });
+}
+
+// The row's date (slot start, or booking time when there is no slot) as an
+// ISO day for the range filter, plus the ways people type a date, for search.
+function rowDate(r) {
+  const v = r.slot_start || r.booked_at;
+  const d = v ? new Date(v) : null;
+  if (!d || isNaN(d.getTime())) return { day: '', keys: '' };
+  const part = (opts) => new Intl.DateTimeFormat('en-GB', Object.assign({ timeZone: IST }, opts)).format(d);
+  const dd = part({ day: '2-digit' }), mm = part({ month: '2-digit' }), yyyy = part({ year: 'numeric' });
+  const mon = part({ month: 'short' }), month = part({ month: 'long' });
+  const wd = part({ weekday: 'short' }), weekday = part({ weekday: 'long' });
+  const day = yyyy + '-' + mm + '-' + dd;
+  const keys = [
+    day, dd + '/' + mm + '/' + yyyy, (+dd) + '/' + (+mm) + '/' + yyyy, dd + '-' + mm + '-' + yyyy,
+    dd + ' ' + mon + ' ' + yyyy, (+dd) + ' ' + mon + ' ' + yyyy, (+dd) + ' ' + month + ' ' + yyyy,
+    mon + ' ' + (+dd), month + ' ' + (+dd), wd, weekday,
+  ].join(' | ').toLowerCase();
+  return { day, keys };
 }
 
 const tbody = document.getElementById('detailBody');
-tbody.innerHTML = ROWS.map(r => \`<tr
+tbody.innerHTML = ROWS.map(r => { const rd = rowDate(r); return \`<tr
+    data-day="\${rd.day}"
+    data-dates="\${esc(rd.keys)}"
     data-mentor="\${esc((r.mentor_name||'') + ' ' + (r.mentor_email||'')).toLowerCase()}"
     data-student="\${esc((r.student_name||'') + ' ' + (r.student_email||'')).toLowerCase()}"
     data-month="\${r.month || ''}"
     data-booked="\${r.booking_id ? '1' : '0'}"
     data-completed="\${r.session_lifecycle_state === 'COMPLETED' ? '1' : '0'}"
     data-attention="\${(r.session_lifecycle_state === 'COMPLETED' && (!r.recording_count || r.recording_status !== 'COMPLETED')) ? '1' : '0'}"
-  ><td>\${esc(r.mentor_name)}</td><td>\${esc(r.organization_name)}</td><td>\${r.slot_start ? fmt(r.slot_start) : '<span class="dim">—</span>'}</td><td>\${r.duration_minutes ? r.duration_minutes + ' min' : ''}</td><td>\${esc(r.slot_status)}</td><td>\${esc(r.student_name) || '<span class="dim">—</span>'}</td><td>\${statusPill(r.session_lifecycle_state, r.booking_status)}</td><td>\${recordingPill(r)}</td></tr>\`).join('');
+  ><td>\${esc(r.mentor_name)}</td><td class="mono dim">\${esc(r.mentor_email)}</td><td>\${esc(r.organization_name)}</td><td>\${r.slot_start ? fmt(r.slot_start) : '<span class="dim">—</span>'}</td><td>\${r.duration_minutes ? r.duration_minutes + ' min' : ''}</td><td>\${esc(r.slot_status)}</td><td>\${esc(r.student_name) || '<span class="dim">—</span>'}</td><td class="mono dim">\${esc(r.student_email) || '<span class="dim">—</span>'}</td><td>\${statusPill(r.session_lifecycle_state, r.booking_status)}</td><td>\${recordingPill(r)}</td></tr>\`; }).join('');
 
 const rows = Array.from(tbody.querySelectorAll('tr'));
 const searchEl = document.getElementById('search');
 const monthEl = document.getElementById('monthFilter');
 const chips = Array.from(document.querySelectorAll('.chip'));
 const countEl = document.getElementById('rowCount');
+const fromEl = document.getElementById('dateFrom');
+const toEl = document.getElementById('dateTo');
 let activeFilter = 'all';
 
+// A query matches when it appears whole in the mentor, student or date text,
+// or when every word matches ("akhil 17 nov"). In that word-by-word match a
+// number only matches the date (17 = the 17th, not an email with 17 in it),
+// and a month or weekday name matches the date or a name.
+const DATE_WORD = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/;
+function matchesQuery(row, q) {
+  if (!q) return true;
+  const people = row.dataset.mentor + ' | ' + row.dataset.student;
+  const dates = row.dataset.dates;
+  // A date phrase must start and end on a word boundary: "7 oct" is not "17 oct".
+  const qRe = new RegExp('(^|[^0-9a-z])' + q.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&') + '($|[^0-9a-z])');
+  if (people.includes(q) || qRe.test(dates)) return true;
+  const dateTokens = dates.split(/[\\s|\\/,-]+/).filter(Boolean);
+  return q.split(' ').every(term => {
+    if (/^\\d+$/.test(term)) return dateTokens.some(t => /^\\d+$/.test(t) && Number(t) === Number(term));
+    if (/^[\\d\\/-]+$/.test(term)) return dates.includes(term);
+    if (DATE_WORD.test(term)) return dateTokens.some(t => t.startsWith(term)) || people.includes(term);
+    return people.includes(term);
+  });
+}
+
 function applyFilters() {
-  const q = searchEl.value.trim().toLowerCase();
+  const q = searchEl.value.trim().toLowerCase().replace(/\\s+/g, ' ');
   const month = monthEl.value;
+  const from = fromEl.value, to = toEl.value;
   let visible = 0;
   for (const row of rows) {
-    const matchesSearch = !q || row.dataset.mentor.includes(q) || row.dataset.student.includes(q);
-    const matchesMonth = !month || row.dataset.month === month;
+    const day = row.dataset.day;
+    const matchesSearch = matchesQuery(row, q);
+    const matchesRange = (!from || (day && day >= from)) && (!to || (day && day <= to));
+    const matchesMonth = (!month || row.dataset.month === month) && matchesRange;
     const matchesFilter =
       activeFilter === 'all' ? true :
       activeFilter === 'booked' ? row.dataset.booked === '1' :
@@ -787,6 +969,9 @@ function applyFilters() {
 
 searchEl.addEventListener('input', applyFilters);
 monthEl.addEventListener('change', applyFilters);
+fromEl.addEventListener('change', applyFilters);
+toEl.addEventListener('change', applyFilters);
+document.getElementById('clearDates').addEventListener('click', () => { fromEl.value = ''; toEl.value = ''; applyFilters(); });
 chips.forEach(chip => chip.addEventListener('click', () => {
   chips.forEach(c => c.classList.remove('active'));
   chip.classList.add('active');

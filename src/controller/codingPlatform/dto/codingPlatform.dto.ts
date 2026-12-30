@@ -4,10 +4,13 @@ import {
   IsNotEmpty,
   IsNumber,
   IsArray,
-  ArrayNotEmpty,
   ValidateNested,
   IsObject,
   IsOptional,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 export class SubmitCodeDto {
@@ -125,13 +128,15 @@ export class CreateProblemDto {
         expectedOutput: { parameterType: 'int', parameterValue: 10 },
       },
     ],
-    required: true,
+    required: false,
+    description:
+      "Optional: a question's tests may instead all be uploaded as files (POST …/questions/:questionId/test-uploads).",
   })
+  @IsOptional()
   @IsArray()
-  @ArrayNotEmpty()
   @ValidateNested({ each: true })
   @Type(() => TestCaseDto)
-  testCases: TestCaseDto[];
+  testCases?: TestCaseDto[];
 
   @ApiProperty({
     type: String,
@@ -241,13 +246,15 @@ export class updateProblemDto {
         expectedOutput: { parameterType: 'int', parameterValue: 10 },
       },
     ],
-    required: true,
+    required: false,
+    description:
+      'Left out: the inline tests stay as they are. Sent: they replace the inline tests (at least 2, unless the question has uploaded tests).',
   })
+  @IsOptional()
   @IsArray()
-  @ArrayNotEmpty()
   @ValidateNested({ each: true })
   @Type(() => updateTestCaseDto)
-  testCases: updateTestCaseDto[];
+  testCases?: updateTestCaseDto[];
 
   @ApiProperty({
     type: String,
@@ -271,6 +278,151 @@ export class updateProblemDto {
   @IsObject()
   @IsOptional()
   content: object;
+}
+
+// Uploaded test files: docs/test-case-upload.md, "API contract".
+export class SignatureParameterDto {
+  @ApiProperty({ type: String, example: 'nums' })
+  @IsString()
+  name: string;
+
+  @ApiProperty({ type: String, example: 'arrayOfnum' })
+  @IsString()
+  type: string;
+}
+
+export class CreateTestUploadDto {
+  @ApiProperty({
+    type: [SignatureParameterDto],
+    example: [
+      { name: 'nums', type: 'arrayOfnum' },
+      { name: 'target', type: 'int' },
+    ],
+    description:
+      'The function parameters in order: name and data type. Every uploaded .in file is checked against these types.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SignatureParameterDto)
+  inputs: SignatureParameterDto[];
+
+  @ApiProperty({
+    type: String,
+    example: 'int',
+    description:
+      'The data type of the output; every .out file is checked against it.',
+  })
+  @IsOptional()
+  @IsString()
+  output: string;
+
+  @ApiProperty({
+    type: Number,
+    example: 20,
+    description:
+      'How many tests will be uploaded; the commit checks the count.',
+  })
+  @IsOptional()
+  @IsInt()
+  testCount: number;
+
+  @ApiProperty({
+    enum: ['active', 'empty'],
+    required: false,
+    description:
+      '"active" starts from the current version\'s files (to change a few tests); "empty" replaces all. Default: "active" when a version exists.',
+  })
+  @IsOptional()
+  @IsIn(['active', 'empty'])
+  startFrom?: 'active' | 'empty';
+
+  @ApiProperty({
+    type: Number,
+    required: false,
+    nullable: true,
+    example: 3,
+    description:
+      'The version the admin is looking at (null when there is none yet).',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  baseVersion?: number | null;
+
+  @ApiProperty({
+    type: Boolean,
+    required: false,
+    description:
+      'A question has one open upload at a time. true discards the open one and starts this one; otherwise the call fails with UPLOAD_IN_PROGRESS.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  replaceOpen?: boolean;
+}
+
+export class KeptInputDto {
+  @ApiProperty({
+    type: String,
+    required: false,
+    example: 'input1',
+    description: 'New name of the input; left out = keep its name.',
+  })
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiProperty({
+    type: Number,
+    example: 0,
+    description: 'The position this input has now (0 = first).',
+  })
+  @IsInt()
+  @Min(0)
+  from: number;
+}
+
+export class RemoveInputsDto {
+  @ApiProperty({
+    type: [KeptInputDto],
+    example: [
+      { name: 'input1', from: 0 },
+      { name: 'input2', from: 2 },
+    ],
+    description:
+      'The inputs to keep, in order. Inputs that are not listed are removed from every test case.',
+  })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => KeptInputDto)
+  inputs: KeptInputDto[];
+
+  @ApiProperty({
+    type: Number,
+    required: false,
+    nullable: true,
+    example: 3,
+    description: 'The version the admin is looking at.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  baseVersion?: number | null;
+}
+
+export class CommitTestUploadDto {
+  @ApiProperty({
+    type: Number,
+    required: false,
+    nullable: true,
+    example: 3,
+    description:
+      'The version the upload started from (null when there was none).',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  baseVersion?: number | null;
 }
 
 export class CodingPlatformDto {

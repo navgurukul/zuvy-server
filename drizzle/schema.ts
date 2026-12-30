@@ -25,6 +25,8 @@ import {
   numeric,
   primaryKey,
   decimal,
+  uuid,
+  AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 // import { users } from './users'; // Import the 'users' module
 
@@ -489,6 +491,9 @@ export const zuvyBootcampType = main.table('zuvy_bootcamp_type', {
     leaderboardEnabled: boolean('leaderboard_enabled')
     .default(false)
     .notNull(),
+  viewMentorship: boolean('view_mentorship')
+  .default(false)
+  .notNull(),
     
   createdAt: timestamp('created_at', {
     withTimezone: true,
@@ -1905,6 +1910,12 @@ export const zuvyCodingQuestions = main.table("zuvy_coding_questions", {
     onUpdate: 'cascade',
     onDelete: 'cascade'
   }).notNull(),
+  // The published version of the question's uploaded (hidden) tests that
+  // Submit judges; NULL = none (migration 0050).
+  activeTestSetId: integer('active_test_set_id').references(
+    (): AnyPgColumn => zuvyCodingTestSets.id,
+    { onDelete: 'set null' },
+  ),
 }, (table) => ({
   // perf: question list/search endpoints filter by orgId and tagId.
   orgIdIdx: index('zuvy_coding_questions_org_id_idx').on(table.orgId),
@@ -1937,14 +1948,21 @@ export const zuvyCodingQuestionsRelation = relations(zuvyTestCases, ({ one, many
 
 export const zuvyTestCasesSubmission = main.table("zuvy_test_cases_submission", {
   id: serial("id").primaryKey().notNull(),
+  // SET NULL, not CASCADE: deleting or replacing an inline test case must not
+  // delete the students' results for it (migration 0059).
   testcastId: integer("testcast_id").references(() => zuvyTestCases.id, {
-    onDelete: 'cascade',
+    onDelete: 'set null',
     onUpdate: 'cascade',
   }),
   status: varchar("status", { length: 255 }),
   token: varchar("token", { length: 255 }),
   languageId: integer("language_id").references(() => zuvyLanguages.id),
   stdout: text("stdout"),
+  // The input and expected output an inline test was judged with (cut to
+  // 8 KB), so an old result still shows them after the test case is edited
+  // or deleted. NULL for uploaded (hidden) tests and for older results.
+  stdIn: text("std_in"),
+  expectedOutput: text("expected_output"),
   submissionId: integer("submission_id").references(() => zuvyPracticeCode.id, {
     onDelete: 'cascade',
     onUpdate: 'cascade',
@@ -1953,7 +1971,14 @@ export const zuvyTestCasesSubmission = main.table("zuvy_test_cases_submission", 
   time: numeric("time"),
   stderr: text("stderr"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: 'string' }).defaultNow(),
-  version: varchar('version', { length: 10 })
+  version: varchar('version', { length: 10 }),
+  // Results of uploaded (hidden) tests: the version and test name judged;
+  // testcastId stays NULL for them (migration 0050).
+  testSetId: integer('test_set_id').references(
+    (): AnyPgColumn => zuvyCodingTestSets.id,
+    { onDelete: 'set null' },
+  ),
+  testName: varchar('test_name', { length: 64 }),
 });
 
 export const zuvyTestCasesSubmissionRelation = relations(zuvyTestCasesSubmission, ({ one, many }) => ({
@@ -2122,14 +2147,18 @@ export const zuvyPermissionsRoles = main.table('zuvy_permissions_roles', {
   permissionId: integer('permission_id').notNull().references(() => zuvyPermissions.id),
   roleId: integer('role_id').notNull().references(() => zuvyUserRoles.id),
   orgId: integer('org_id').references(() => zuvyOrganizations.id),
+  // NULL = organization-level assignment; set = assignment for that course only.
+  bootcampId: integer('bootcamp_id').references(() => zuvyBootcamps.id, { onDelete: 'cascade' }),
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).defaultNow(),
 },
   (table) => ({
-    uniqRolePermission: unique("uniq_role_permission").on(
-      table.roleId,
-      table.permissionId
-    )
+    uniqRolePermission: uniqueIndex("uniq_role_permission")
+      .on(table.roleId, table.permissionId)
+      .where(sql`bootcamp_id IS NULL`),
+    uniqRolePermissionBootcamp: uniqueIndex("uniq_role_permission_bootcamp")
+      .on(table.roleId, table.permissionId, table.bootcampId)
+      .where(sql`bootcamp_id IS NOT NULL`),
   })
 );
 export const zuvyPermissionsRolesRelations = relations(zuvyPermissionsRoles, ({ many }) => ({
@@ -2639,7 +2668,7 @@ export const zuvySessionRecordings = main.table(
     // Pins a job to the worker instance (dev machine or deployed container)
     // that first touched it, once local temp-recordings files are in play —
     // pickJob() only lets a different instance take it over after 30 minutes
-    // of inactivity. See migration 0045.
+    // of inactivity. See migration 0064.
     workerInstanceId: text('worker_instance_id'),
 
     createdAt: timestamp('created_at', {
@@ -2752,7 +2781,7 @@ export const zuvyMentorSessionRecordings = main.table(
     // Pins a job to the worker instance (dev machine or deployed container)
     // that first touched it, once local temp-recordings files are in play —
     // pickJob() only lets a different instance take it over after 30 minutes
-    // of inactivity. See migration 0045.
+    // of inactivity. See migration 0064.
     workerInstanceId: text('worker_instance_id'),
 
     createdAt: timestamp('created_at', {
@@ -3106,6 +3135,11 @@ export const zuvyMentorSlotBooking = main.table(
       .notNull()
       .references(() => zuvyOrganizations.id, { onDelete: 'cascade' }),
 
+    /* Course this booking belongs to (null on older bookings) */
+    bootcampId: integer('bootcamp_id').references(() => zuvyBootcamps.id, {
+      onDelete: 'set null',
+    }),
+
     /* Original booking state */
     status: varchar('status', { length: 50 }).default('confirmed'),
 
@@ -3117,6 +3151,9 @@ export const zuvyMentorSlotBooking = main.table(
     /*Google Calendar Integration  */
     googleEventId: varchar('google_event_id', { length: 255 }),
     meetingLink: varchar('meeting_link', { length: 500 }),
+    // The student's own registered Zoom link (no registration form; joins
+    // under their name and email). Only ever shown to the booking's student.
+    studentJoinUrl: text('student_join_url'),
 
     /* Zoom Integration */
     isZoomMeet: boolean('is_zoom_meet').default(true),
@@ -3131,12 +3168,24 @@ export const zuvyMentorSlotBooking = main.table(
       withTimezone: true,
     }),
     rescheduleProposedSlotId: integer('reschedule_proposed_slot_id'),
+    // 'pending' | 'accepted' | 'declined' | 'expired' (kept after the answer)
     rescheduleStatus: varchar('reschedule_status', {
       length: 50,
     }),
+    /* Migration 0052 */
+    rescheduleReason: text('reschedule_reason'),
+    acceptedRescheduleCount: integer('accepted_reschedule_count')
+      .default(0)
+      .notNull(),
+    // The pending request holds a seat (and licence) on the proposed slot.
+    rescheduleSeatHeld: boolean('reschedule_seat_held')
+      .default(false)
+      .notNull(),
 
     /* Cancellation */
     cancellationReason: text('cancellation_reason'),
+    cancellationCategory: text('cancellation_category'),
+    cancellationAskedBy: varchar('cancellation_asked_by', { length: 20 }),
     cancelledBy: varchar('cancelled_by', { length: 50 }),
     cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
 
@@ -3144,6 +3193,10 @@ export const zuvyMentorSlotBooking = main.table(
     joinedAt: timestamp('joined_at', { withTimezone: true }),
     leftAt: timestamp('left_at', { withTimezone: true }),
     durationAttended: integer('duration_attended'),
+
+    /* Per-person live join times (filled from Zoom join events) */
+    mentorJoinedAt: timestamp('mentor_joined_at', { withTimezone: true }),
+    studentJoinedAt: timestamp('student_joined_at', { withTimezone: true }),
 
     /* Mentor Feedback (PRD aligned) */
     mentorFeedback: jsonb('mentor_feedback'),
@@ -3185,11 +3238,113 @@ export const zuvyMentorSlotBooking = main.table(
       table.slotAvailabilityId,
     ),
     mentorIdx: index('idx_booking_mentor').on(table.mentorUserId),
+    orgIdx: index('idx_booking_org').on(table.organizationId),
+    bootcampIdx: index('idx_booking_bootcamp').on(table.bootcampId),
     lifecycleIdx: index('idx_booking_lifecycle').on(
       table.sessionLifecycleState,
     ),
     feedbackIdx: index('idx_booking_feedback_pending').on(
       table.mentorFeedbackSubmittedAt,
+    ),
+    // Created by migration 0052; declared here so drizzle-kit push keeps it.
+    reschedulePendingIdx: index('idx_booking_reschedule_pending')
+      .on(table.rescheduleStatus)
+      .where(sql`${table.rescheduleStatus} = 'pending'`),
+  }),
+);
+
+/**
+ * One row per join→leave interval of a participant in a mentor booking's
+ * Zoom meeting, written from meeting.participant_joined / _left webhooks.
+ * A person who drops and rejoins gets several rows. joined_at is null only
+ * while a leave event has arrived before its join (out-of-order delivery);
+ * left_at is null while the participant is still in the meeting.
+ */
+export const zuvyMentorSessionAttendanceIntervals= main.table(
+  'zuvy_mentor_session_attendance_intervals',
+  {
+    id: serial('id').primaryKey().notNull(),
+
+    bookingId: integer('booking_id')
+      .notNull()
+      .references(() => zuvyMentorSlotBooking.id, {
+        onDelete: 'cascade',
+      }),
+
+    // MENTOR | STUDENT | UNMATCHED
+    participantRole: varchar('participant_role', {
+      length: 16,
+    }).notNull(),
+
+    zoomParticipantKey: text('zoom_participant_key').notNull(),
+
+    joinedAt: timestamp('joined_at', {
+      withTimezone: true,
+    }),
+
+    leftAt: timestamp('left_at', {
+      withTimezone: true,
+    }),
+
+    createdAt: timestamp('created_at', {
+      withTimezone: true,
+    }).defaultNow(),
+  },
+  (table) => ({
+    uniqInterval: unique('uniq_mentor_attendance_interval').on(
+      table.bookingId,
+      table.zoomParticipantKey,
+      table.joinedAt,
+    ),
+
+    bookingRoleIdx: index('idx_mentor_attendance_booking_role').on(
+      table.bookingId,
+      table.participantRole,
+    ),
+  }),
+);
+/* ============================================================================
+   SESSION ATTENDANCE (from the Zoom participant report)
+   One row per booking, written by MentorAttendanceJob after the session ends.
+   Kept out of zuvy_mentor_slot_booking so reading bookings doesn't depend on
+   it. The credit recount (cancelBooking, the attendance job) and
+   completeSession DO read it, so migration
+   0049_mentor_session_attendance.sql must be applied before deploying.
+============================================================================ */
+
+export const zuvyMentorSessionAttendance = main.table(
+  'zuvy_mentor_session_attendance',
+  {
+    id: serial('id').primaryKey().notNull(),
+
+    mentorBookingId: integer('mentor_booking_id')
+      .notNull()
+      .references(() => zuvyMentorSlotBooking.id, { onDelete: 'cascade' }),
+
+    // PENDING (report not available yet, will retry) | RECORDED |
+    // UNAVAILABLE (gave up; booking left as it was)
+    status: varchar('status', { length: 20 }).notNull().default('PENDING'),
+
+    // BOTH_JOINED | STUDENT_NO_SHOW | MENTOR_NO_SHOW | NOBODY_JOINED
+    outcome: varchar('outcome', { length: 30 }),
+
+    mentorAttendedSeconds: integer('mentor_attended_seconds'),
+    studentAttendedSeconds: integer('student_attended_seconds'),
+
+    // The booking no longer uses one of the student's credits (mentor no-show
+    // or nobody joined). Excluded from the credit and cooldown recount.
+    creditRefunded: boolean('credit_refunded').notNull().default(false),
+
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => ({
+    uniqBooking: unique('uniq_mentor_session_attendance_booking').on(
+      table.mentorBookingId,
     ),
   }),
 );
@@ -3318,6 +3473,66 @@ export const zuvyStudentBookingMetrics = main.table(
   },
   (table) => ({
     userIdx: uniqueIndex('idx_student_metrics_user').on(table.userId),
+  }),
+);
+
+/* Mentorship rules Ops can change without a release (migration 0050).
+   Read through MentorshipConfigService; see that file for the keys. */
+export const zuvyMentorshipConfig = main.table('zuvy_mentorship_config', {
+  key: varchar('key', { length: 64 }).primaryKey(),
+  value: jsonb('value').notNull(),
+  description: text('description'),
+  updatedBy: bigint('updated_by', { mode: 'bigint' }).references(
+    () => users.id,
+    { onDelete: 'set null' },
+  ),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+/* The fixed list of mentor skills (migration 0051). MentorSkillsService
+   matches names, slugs and aliases ignoring case, spaces, dots and ".js". */
+export const zuvySkills = main.table(
+  'zuvy_skills',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    slug: varchar('slug', { length: 100 }).notNull(),
+    aliases: jsonb('aliases').$type<string[]>().default([]).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    slugUnique: unique('zuvy_skills_slug_unique').on(table.slug),
+  }),
+);
+
+/* Which skills each mentor has (migration 0051). */
+export const zuvyMentorSkills = main.table(
+  'zuvy_mentor_skills',
+  {
+    mentorUserId: bigint('mentor_user_id', { mode: 'bigint' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => zuvySkills.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: 'zuvy_mentor_skills_pk',
+      columns: [table.mentorUserId, table.skillId],
+    }),
+    skillIdx: index('zuvy_mentor_skills_skill_idx').on(table.skillId),
   }),
 );
 
@@ -3661,5 +3876,126 @@ export const zuvyYoutubeViolationEmails = main.table(
     uniqGmailMessageId: unique(
       'zuvy_youtube_violation_emails_gmail_message_id_unique',
     ).on(table.gmailMessageId),
+  }),
+);
+
+// One row per attempt to email the AFE Career Tours report (migration 0048).
+// A report covers finished tours from window_start (inclusive) to window_end
+// (exclusive, a Monday 9 AM India time); the next one starts where the last
+// sent one ended. The first starts at AFE_REPORT_START (else 1970-01-01, i.e.
+// everything so far). A partial unique index
+// allows one 'sending' or 'sent' row per window_start, so when several
+// servers run the hourly check at once, only one of them sends.
+export const zuvyAfeReportRuns = main.table('zuvy_afe_report_runs', {
+  id: serial('id').primaryKey().notNull(),
+  windowStart: timestamp('window_start', { withTimezone: true, mode: 'string' }).notNull(),
+  windowEnd: timestamp('window_end', { withTimezone: true, mode: 'string' }).notNull(),
+  status: varchar('status', { length: 20 }).notNull(), // sending | sent | failed
+  rowCount: integer('row_count'),
+  recipients: text('recipients'),
+  error: text('error'),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+    .notNull()
+    .defaultNow(),
+  sentAt: timestamp('sent_at', { withTimezone: true, mode: 'string' }),
+});
+
+// Uploaded (hidden) tests of a coding question (migration 0050,
+// docs/test-case-upload.md). The files live in S3 under
+// coding-tests/blobs/<sha256>.gz; these tables hold metadata only.
+//
+// One row per published version; never updated after insert, so a running
+// Submit keeps judging the version it started with.
+export const zuvyCodingTestSets = main.table('zuvy_coding_test_sets', {
+  id: serial('id').primaryKey().notNull(),
+  questionId: integer('question_id')
+    .notNull()
+    .references(() => zuvyCodingQuestions.id, { onDelete: 'cascade' }),
+  version: integer('version').notNull(),
+  // [{ name, in: { sha256, bytes, preview }, out: { sha256, bytes, preview } }], in run order
+  tests: jsonb('tests').notNull(),
+  testCount: integer('test_count').notNull(),
+  totalBytes: bigint('total_bytes', { mode: 'number' }).notNull(),
+  // { inputs: [{ name, type }], output } the files were cleaned with
+  signature: jsonb('signature').notNull(),
+  // { <parameter name> | '$return': 'double' } for the C++ starter code
+  numericHints: jsonb('numeric_hints'),
+  uploadId: uuid('upload_id').notNull(),
+  createdBy: bigint('created_by', { mode: 'number' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+    .notNull()
+    .defaultNow(),
+}, (table) => ({
+  questionVersionUnique: unique('zuvy_coding_test_sets_question_version_unique').on(
+    table.questionId,
+    table.version,
+  ),
+  uploadUnique: unique('zuvy_coding_test_sets_upload_unique').on(table.uploadId),
+}));
+
+// One row per upload session: files are added one request at a time, then a
+// commit turns the session into a test set. Open sessions expire (daily cleanup).
+export const zuvyCodingTestUploads = main.table('zuvy_coding_test_uploads', {
+  id: uuid('id').primaryKey().notNull(),
+  questionId: integer('question_id')
+    .notNull()
+    .references(() => zuvyCodingQuestions.id, { onDelete: 'cascade' }),
+  baseVersion: integer('base_version'),
+  // { inputs: [{ name, type }], output } as the admin declared them
+  signature: jsonb('signature').notNull(),
+  // How many tests the admin said they will upload (checked at commit)
+  testCount: integer('test_count').notNull(),
+  // "07.in" -> { sha256, bytes, rawBytes, rawSha256, preview, warnings, numericHints, uploadedAt }
+  files: jsonb('files').notNull().default({}),
+  status: varchar('status', { length: 10 }).notNull().default('open'), // open | committed
+  committedTestSetId: integer('committed_test_set_id').references(
+    () => zuvyCodingTestSets.id,
+    { onDelete: 'set null' },
+  ),
+  createdBy: bigint('created_by', { mode: 'number' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+    .notNull()
+    .defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+});
+
+// Per-user "Reading & display" accessibility preferences (migration 0049).
+// One row per user; missing row means the standard defaults apply.
+export const zuvyReadingDisplaySettings = main.table(
+  'zuvy_reading_display_settings',
+  {
+    id: serial('id').primaryKey().notNull(),
+    userId: bigint('user_id', { mode: 'bigint' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    font: varchar('font', { length: 40 }).notNull().default('standard'),
+    textSize: integer('text_size').notNull().default(100),
+    lineSpacing: varchar('line_spacing', { length: 20 })
+      .notNull()
+      .default('standard'),
+    widerSpacing: boolean('wider_spacing').notNull().default(false),
+    pageColor: varchar('page_color', { length: 20 }).notNull().default('white'),
+    readAloud: boolean('read_aloud').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => ({
+    uniqUserId: unique('zuvy_reading_display_settings_user_id_unique').on(
+      table.userId,
+    ),
+  }),
+);
+
+export const zuvyReadingDisplaySettingsRelations = relations(
+  zuvyReadingDisplaySettings,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [zuvyReadingDisplaySettings.userId],
+      references: [users.id],
+    }),
   }),
 );

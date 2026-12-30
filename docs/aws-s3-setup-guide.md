@@ -171,8 +171,8 @@ file does this recording map to" and "has it been backed up yet"). These are add
 already sitting in the project:
 
 ```
-drizzle/migrations/0041_add_s3_recording_storage.sql
-drizzle/migrations/0042_add_youtube_health_and_restore_tracking.sql
+drizzle/migrations/0060_add_s3_recording_storage.sql
+drizzle/migrations/0061_add_youtube_health_and_restore_tracking.sql
 ```
 
 ### 3a. Apply them
@@ -181,8 +181,8 @@ Run each file directly against the database, using `psql` (a standard PostgreSQL
 tool) — from the project folder:
 
 ```bash
-psql "<your database connection string>" -f drizzle/migrations/0041_add_s3_recording_storage.sql
-psql "<your database connection string>" -f drizzle/migrations/0042_add_youtube_health_and_restore_tracking.sql
+psql "<your database connection string>" -f drizzle/migrations/0060_add_s3_recording_storage.sql
+psql "<your database connection string>" -f drizzle/migrations/0061_add_youtube_health_and_restore_tracking.sql
 ```
 
 Both files are safe to run — they only _add_ new columns (they use `ADD COLUMN IF NOT EXISTS`),

@@ -2,9 +2,15 @@
 /dist
 /node_modules
 
+# Zoom recordings the recording worker downloads before uploading (real
+# session videos: never commit)
+/temp-recordings/
+
 # env
 .env
 /src/service-account.json
+# local on/off switches (template: src/constants/global.constants.example.ts)
+/src/constants/global.constants.ts
 
 # recording worker scratch space (bind-mounted into the container so
 # in-flight downloads/merges survive a redeploy — see compose*.yml)
